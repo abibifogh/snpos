@@ -13,6 +13,7 @@ import {
 import { SalesHistory } from '../components/SalesHistory';
 import { ShelfTrailModal } from '../components/ShelfTrail';
 import { TransferLog } from '../components/TransferLog';
+import { PurchaseLog } from '../components/PurchaseLog';
 import type {
   StockSort, StockState, Module, Ingredient, Recipe, MenuItem, Doc, Settings, PurchaseRow,
   GroupChoice, SortChoice, StockLocation, LocationStock,
@@ -159,13 +160,13 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
   const decimals = settings?.currency_decimals ?? 2;
   const [params, setParams] = useSearchParams();
 
-  type Tab = 'ingredients' | 'places' | 'transfers' | 'suppliers' | 'categories' | 'packs' | 'waste';
+  type Tab = 'ingredients' | 'places' | 'transfers' | 'purchases' | 'suppliers' | 'categories' | 'packs' | 'waste';
   /*
     Which tab is in the address, read every time, so a link to another tab of
     this page (Waste from the sidebar, Places from Approvals) switches to it.
   */
   const asked = params.get('tab');
-  const askedTab: Tab = asked === 'places' || asked === 'transfers' || asked === 'suppliers' || asked === 'categories' || asked === 'packs' || asked === 'waste'
+  const askedTab: Tab = asked === 'places' || asked === 'transfers' || asked === 'purchases' || asked === 'suppliers' || asked === 'categories' || asked === 'packs' || asked === 'waste'
     ? asked : 'ingredients';
   const setTab = (t: Tab) => setParams((p) => { p.set('tab', t); return p; }, { replace: true });
   /**
@@ -667,6 +668,8 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
           // Every move between places, who made it and when. Read only, so
           // anybody on this page can see it, the auditor included.
           { value: 'transfers', label: 'Transfers' },
+          // Every delivery, with the supplier and who took it in. Read only.
+          { value: 'purchases', label: 'Purchases' },
           { value: 'suppliers', label: 'Suppliers' },
           { value: 'packs', label: 'Packs' },
           { value: 'categories', label: 'Stock categories' },
@@ -753,6 +756,8 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
         <LocationsPage side={module} />
       ) : tab === 'transfers' ? (
         <TransferLog module={module} />
+      ) : tab === 'purchases' ? (
+        <PurchaseLog key={params.get('item') ?? ''} module={module} item={params.get('item') ?? undefined} />
       ) : tab === 'waste' ? (
         <WastePage asTab />
       ) : tab === 'packs' ? (
@@ -992,6 +997,11 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
           ingredient={historyFor}
           settings={settings}
           onClose={() => setHistoryFor(null)}
+          onAll={() => {
+            const id = historyFor.$id;
+            setHistoryFor(null);
+            setParams((p) => { p.set('tab', 'purchases'); p.set('item', id); return p; }, { replace: true });
+          }}
         />
       )}
 
@@ -1386,10 +1396,13 @@ function PriceHistoryModal({
   ingredient,
   settings,
   onClose,
+  onAll,
 }: {
   ingredient: Ingredient;
   settings: Settings;
   onClose: () => void;
+  /** Open the Purchases tab on this item, for any dates, with suppliers and who received it. */
+  onAll?: () => void;
 }) {
   const [rows, setRows] = useState<PurchaseRow[] | null>(null);
 
@@ -1416,7 +1429,12 @@ function PriceHistoryModal({
 
   return (
     <Modal title={`${ingredient.name} · what it has cost`} onClose={onClose} wide
-      footer={<Button onClick={onClose}>Close</Button>}>
+      footer={(
+        <>
+          {onAll && <Button onClick={onAll}>Every purchase, any dates</Button>}
+          <Button onClick={onClose}>Close</Button>
+        </>
+      )}>
       {!rows ? (
         <Spinner />
       ) : history.points.length === 0 ? (
