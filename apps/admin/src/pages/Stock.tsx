@@ -12,6 +12,7 @@ import {
   loadLocations, loadLevels, openIn, levelFor, canOpen, loadFeatures, isEnabled } from '@snpos/core';
 import { SalesHistory } from '../components/SalesHistory';
 import { ShelfTrailModal } from '../components/ShelfTrail';
+import { TransferLog } from '../components/TransferLog';
 import type {
   StockSort, StockState, Module, Ingredient, Recipe, MenuItem, Doc, Settings, PurchaseRow,
   GroupChoice, SortChoice, StockLocation, LocationStock,
@@ -158,13 +159,13 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
   const decimals = settings?.currency_decimals ?? 2;
   const [params, setParams] = useSearchParams();
 
-  type Tab = 'ingredients' | 'places' | 'suppliers' | 'categories' | 'packs' | 'waste';
+  type Tab = 'ingredients' | 'places' | 'transfers' | 'suppliers' | 'categories' | 'packs' | 'waste';
   /*
     Which tab is in the address, read every time, so a link to another tab of
     this page (Waste from the sidebar, Places from Approvals) switches to it.
   */
   const asked = params.get('tab');
-  const askedTab: Tab = asked === 'places' || asked === 'suppliers' || asked === 'categories' || asked === 'packs' || asked === 'waste'
+  const askedTab: Tab = asked === 'places' || asked === 'transfers' || asked === 'suppliers' || asked === 'categories' || asked === 'packs' || asked === 'waste'
     ? asked : 'ingredients';
   const setTab = (t: Tab) => setParams((p) => { p.set('tab', t); return p; }, { replace: true });
   /**
@@ -653,7 +654,7 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
       <div className="row row-wrap" style={{ gap: '0.5rem', marginBottom: '0.8rem' }}>
         <Button variant="primary" onClick={() => setReceiving(true)}>Receive stock</Button>
         {mayPlaces && <Button onClick={() => setTab('places')}>Move</Button>}
-        {mayCount && <Link className="btn" to={`/count?side=${module}`}>Count</Link>}
+        {mayCount && <Link className="btn" to={`/counts?tab=count&side=${module}`}>Count</Link>}
         {mayWaste && module === 'kitchen' && <Button onClick={() => setTab('waste')}>Waste</Button>}
       </div>
 
@@ -663,6 +664,9 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
         options={[
           { value: 'ingredients', label: 'Items' },
           ...(mayPlaces ? [{ value: 'places' as const, label: 'Places' }] : []),
+          // Every move between places, who made it and when. Read only, so
+          // anybody on this page can see it, the auditor included.
+          { value: 'transfers', label: 'Transfers' },
           { value: 'suppliers', label: 'Suppliers' },
           { value: 'packs', label: 'Packs' },
           { value: 'categories', label: 'Stock categories' },
@@ -747,6 +751,8 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
 
       {tab === 'places' ? (
         <LocationsPage side={module} />
+      ) : tab === 'transfers' ? (
+        <TransferLog module={module} />
       ) : tab === 'waste' ? (
         <WastePage asTab />
       ) : tab === 'packs' ? (

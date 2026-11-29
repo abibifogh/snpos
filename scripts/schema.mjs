@@ -2708,7 +2708,9 @@ export const COLLECTIONS = [
       ['created_by', 's', 64, false],
       ['note', 's', 300, false],
     ],
-    indexes: [['ingredient_created', 'key', ['ingredient_id', '$createdAt']], ['shift', 'key', ['shift_id']], ['location', 'key', ['location_id']]],
+    indexes: [
+      // The transfer log: every move between places in a window of days.
+      ['type_created', 'key', ['type', '$createdAt']],['ingredient_created', 'key', ['ingredient_id', '$createdAt']], ['shift', 'key', ['shift_id']], ['location', 'key', ['location_id']]],
   },
   {
     /**

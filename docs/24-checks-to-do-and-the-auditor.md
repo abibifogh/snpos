@@ -54,3 +54,9 @@ The hourly sweep (`functions/notify/src/follow-ups.js`) raises and closes these 
 One a person closed stays closed. One the system closed comes back if its reason does.
 
 Each morning at `remind_hour`, whoever has something due or overdue gets one email. Anything two days overdue also goes to the admins. With no auditor on the staff, theirs go to the managers and admins.
+
+## Stock movements
+
+- **Transfers** (Stock › Transfers) lists every move between places for any dates: what, how much, from where, to where, who and when, with a spreadsheet. It reads the leaving half of each transfer pair in `stock_movements`. See `transfer-log.ts`. An item's own history (the trail on Stock and Places) now names who made each movement.
+- **Add-ons pour.** An option with stock behind it (a double, an extra shot, a mixer) comes off the drink's counter with the drink, at payment (`pourFromBottles` in order-guard) and in the close catch-up (`pourMissedSales`). Both use the same rule: `pourRowsFor` and `lineAddonIds` in `variant-recipes.ts`, with `functions/order-guard/src/addons.js` kept in step by the parity suite.
+- **The shelf is caught up before counting out.** The till pours every sale on the shift that has not come off yet (open bills and tabs included) before the closing count, on the bar as on the kitchen. A count no longer reads an unpaid drink as missing and charges it to the bartender.

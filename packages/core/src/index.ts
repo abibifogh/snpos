@@ -98,6 +98,8 @@ export * from './follow-ups';
 export * from './follow-ups-store';
 export * from './count-log';
 export * from './count-log-store';
+export * from './transfer-log';
+export * from './transfer-log-store';
 export * from './staff-charges-store';
 export * from './shelf-trail';
 export * from './spend-history';

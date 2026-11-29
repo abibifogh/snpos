@@ -49,6 +49,44 @@ export function recipeFor(
   return mine.filter((r) => !r.variant_id);
 }
 
+/**
+ * The add-on options chosen on a sold line, as their ids.
+ *
+ * Kept on the line as JSON, one entry per option. Unreadable is none rather
+ * than an error: the drink itself still pours, and a line nobody can read the
+ * options of is not a reason to leave the bottle on the shelf.
+ */
+export function lineAddonIds(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((a) => (a && typeof a === 'object' ? String((a as { option_id?: unknown }).option_id ?? '') : ''))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Everything one sold line takes off the shelf: the drink (or its size), and
+ * each add-on chosen with it.
+ *
+ * Add-ons were left out. An option with stock behind it (a double, an extra
+ * shot, a mixer, extra chicken) was priced and rung up but never poured, so
+ * every count found it missing and charged it to whoever was behind the bar.
+ * An add-on pours once per drink: two doubles are two extra shots.
+ */
+export function pourRowsFor(
+  rows: RecipeRow[],
+  line: { menu_item_id: string; variant_id?: string | null; addons?: string | null },
+): RecipeRow[] {
+  const ids = lineAddonIds(line.addons);
+  const extra = ids.flatMap((id) => rows.filter((r) => r.addon_option_id === id));
+  return [...recipeFor(rows, line.menu_item_id, line.variant_id ?? undefined), ...extra];
+}
+
 /** Does this variant carry its own stock, or lean on the drink's? */
 export const hasOwnRecipe = (rows: RecipeRow[], menuItemId: string, variantId: string): boolean =>
   rows.some((r) => r.menu_item_id === menuItemId && r.variant_id === variantId && !r.addon_option_id);

@@ -5,6 +5,8 @@ import { computeTotals } from '../pricing.ts';
 import { estimateMinutes, queueMinutes, waitIncludingOpening } from '../orders-time.ts';
 import { minutesUntilOpen, parseWindows } from '../availability.ts';
 import * as guard from '../../../../functions/order-guard/src/money.js';
+import { lineAddonIds as guardAddonIds } from '../../../../functions/order-guard/src/addons.js';
+import { lineAddonIds } from '../variant-recipes.ts';
 import * as words from '../../../../functions/notify/src/words.js';
 import * as approvals from '../../../../functions/notify/src/approvals.js';
 import { tradeWords, offSubject, offCountLine } from '../words.ts';
@@ -257,4 +259,14 @@ test('emails and PDFs draw the brand in the same colour as the screens', async (
   // Nobody chose the old defaults, so they are violet; a chosen colour stays.
   assert.equal(brandColour('#0F766E'), '#6A4DFF');
   assert.equal(brandColour('#123456'), '#123456');
+});
+
+test('the add-ons a sold line pours are read the same on the till and the server', () => {
+  for (const raw of [
+    '', undefined, 'not json', '{}', '[]',
+    JSON.stringify([{ option_id: 'double', name: 'Double' }]),
+    JSON.stringify([{ option_id: 'double' }, { option_id: 'tonic' }, 'plain words', null, { name: 'no id' }]),
+  ]) {
+    assert.deepEqual(guardAddonIds(raw), lineAddonIds(raw), `disagree on ${String(raw)}`);
+  }
 });

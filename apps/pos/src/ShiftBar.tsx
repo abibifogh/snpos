@@ -338,20 +338,31 @@ export function ShiftBar({ ctx, onToast }: { ctx: PosContext; onToast: (m: strin
    * asking for forty bottles is a wall between somebody and the end of their
    * night, and it gets guessed.
    */
+  /**
+   * Open the closing count, with the shelf brought up to date first.
+   *
+   * Food and drink come off the shelf when the bill is paid. Anything not
+   * paid yet (a bill still open, an order on a tab) or missed (a payment
+   * taken offline) is poured now, so the count is measured against what was
+   * really sold. Without it the bar's count read every unpaid drink as
+   * missing and charged it to the bartender, and the close then poured the
+   * same drinks anyway, so the next count found them over and nobody got the
+   * charge back. The close pours the same lines; nothing goes twice.
+   *
+   * Not the shop: its pieces come off at the sale, one by one.
+   */
+  const openCloseCount = async () => {
+    if (ctx.shift && ctx.module !== 'craft') {
+      await pourMissedSales({ venueId: ctx.venue.$id, shiftId: ctx.shift.$id, module: ctx.module, userId: ctx.userId })
+        .catch(() => undefined);
+    }
+    setBarCount('close');
+  };
+
   const startClose = async (countDone = false) => {
     if (!ctx.shift) return;
     if (countsOut && !countDone && !countedOut) {
-      /*
-        The kitchen's shelf brought up to date first. Its dishes come off when
-        they are paid for; anything that missed that (a payment taken offline,
-        a shift open across the change) is poured now, so the count is
-        measured against what was really cooked. Pours nothing twice.
-      */
-      if (ctx.module === 'kitchen' && ctx.shift) {
-        await pourMissedSales({ venueId: ctx.venue.$id, shiftId: ctx.shift.$id, module: 'kitchen', userId: ctx.userId })
-          .catch(() => undefined);
-      }
-      setBarCount('close');
+      await openCloseCount();
       return;
     }
     setBusy(true);
@@ -1019,7 +1030,7 @@ export function ShiftBar({ ctx, onToast }: { ctx: PosContext; onToast: (m: strin
                 is actually there.
               </div>
               <div style={{ marginTop: '0.45rem' }}>
-                <Button size="sm" onClick={() => { setClosing(false); setBarCount('close'); }}>
+                <Button size="sm" onClick={() => { setClosing(false); void openCloseCount(); }}>
                   {shopCounts ? 'Count the shop out first' : ctx.module === 'kitchen' ? 'Count the kitchen out first' : 'Count the bar out first'}
                 </Button>
               </div>

@@ -21,6 +21,8 @@ export interface TrailMove {
   note?: string | null;
   ref_type?: string | null;
   shift_id?: string | null;
+  /** Who made the movement, where somebody did. */
+  created_by?: string | null;
 }
 
 export interface TrailCheck {
@@ -49,6 +51,8 @@ export interface TrailRow {
   note?: string;
   /** A count still waiting: the reason a figure has not moved. */
   waiting?: boolean;
+  /** Who did it, as an id. The screen turns it into a name. */
+  by?: string;
 }
 
 export const MOVE_WORDS: Record<string, string> = {
@@ -114,6 +118,7 @@ export function shelfTrail(input: {
       after: after === undefined ? undefined : round(after),
       where: loc ? (input.placeNames[loc] ?? 'A place no longer listed') : 'Everywhere',
       note: m.note || undefined,
+      by: m.created_by || undefined,
     });
   }
 
