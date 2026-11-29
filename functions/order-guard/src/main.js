@@ -266,11 +266,12 @@ async function pourFromBottles({ db, DB_ID, order, lines, log }) {
     Query.equal('venue_id', order.venue_id), Query.limit(50),
   ]).catch(() => ({ documents: [] }));
   /** Each side's counter: where its sales are poured from. Mirrors saleLocation in core. */
+  // Never Suspense, which holds a count's surplus and is never poured from.
   const counterOf = (side) => places.documents
-    .filter((l) => l.active !== false && (l.module || 'kitchen') === side)
+    .filter((l) => l.active !== false && l.kind !== 'suspense' && (l.module || 'kitchen') === side)
     .sort((a, b) => (a.sort || 0) - (b.sort || 0))
     .find((l) => l.kind === 'counter')
-    || places.documents.find((l) => (l.module || 'kitchen') === side)
+    || places.documents.find((l) => l.kind !== 'suspense' && (l.module || 'kitchen') === side)
     || null;
 
   for (const line of lines) {
@@ -375,7 +376,9 @@ async function pourFromBottles({ db, DB_ID, order, lines, log }) {
         const all = await db.listDocuments(DB_ID, 'stock_levels', [
           Query.equal('ingredient_id', r.ingredient_id), Query.limit(50),
         ]).catch(() => ({ documents: [] }));
-        const total = all.documents.reduce((sum, l) => sum + (l.$id === at?.$id ? next : l.qty), at ? 0 : next);
+        // Every other place as read, this one as just written: a row created a
+        // moment ago is already in the list. Mirrors adjustLevel in core.
+        const total = all.documents.filter((l) => l.location_id !== bar.$id).reduce((sum, l) => sum + (l.qty || 0), 0) + next;
         await db.updateDocument(DB_ID, 'ingredients', r.ingredient_id, {
           current_qty: Number(total.toFixed(4)),
         }).catch(() => undefined);

@@ -26,7 +26,7 @@ test('a closing count is the closing shift\'s; an opening count is the shift bef
   assert.equal(answerableShift('open', tue, null), null);
 });
 
-test('what is over on a count is set against what is short, at the price given', () => {
+test('what is short is charged in full; what is over waits in Suspense, not set against it', () => {
   const n = nettedCount([
     { name: 'Club', variance: -2, price: 1_500 },
     { name: 'Gin 25cl', variance: -1, price: 2_600 },
@@ -34,10 +34,9 @@ test('what is over on a count is set against what is short, at the price given',
     { name: 'Water', variance: 0, price: 500 },
   ]);
   assert.equal(n.short, 5_600);
-  assert.equal(n.over, 1_000);
-  assert.equal(n.owed, 4_600);
-  assert.equal(n.lines.length, 3, 'a line that agreed is not part of it');
-  assert.equal(n.lines[0]!.name, 'Club', 'short lines first, the biggest first');
+  assert.equal(n.over, 1_000, 'still worked out, to say so');
+  assert.equal(n.owed, 5_600);
+  assert.deepEqual(n.lines.map((l) => l.name), ['Club', 'Gin 25cl'], 'only what is charged: short lines, the biggest first');
 });
 
 test('a count that only comes out over charges nobody', () => {

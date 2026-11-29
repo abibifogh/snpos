@@ -2687,6 +2687,8 @@ export const COLLECTIONS = [
       */
       ['type', 'e', [
         'purchase', 'sale_depletion', 'waste', 'adjustment', 'count_correction', 'transfer', 'made', 'used_to_make',
+        // A bar count's surplus parked in Suspense, or put back on an undo. See core/suspense.ts.
+        'suspense',
       ], true],
       /**
        * Where it happened, and for a transfer, the other end.
@@ -3120,7 +3122,8 @@ export const COLLECTIONS = [
       // store: deliveries land here, nothing is sold from it.
       // counter: the bar or shop floor, what a sale comes off and what gets
       // counted at the start and end of a shift.
-      ['kind', 'e', ['store', 'counter'], true, 'counter'],
+      // suspense: where a bar count's surplus waits until it is traced. See core/suspense.ts.
+      ['kind', 'e', ['store', 'counter', 'suspense'], true, 'counter'],
       ['module', 'e', ['kitchen', 'craft', 'bar'], false, 'kitchen'],
       ['active', 'b', null, false, true],
       ['sort', 'i', null, false, 0],

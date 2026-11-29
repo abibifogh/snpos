@@ -47,13 +47,13 @@ test('a charge made by hand is deducted, less anything written off', () => {
   assert.equal(gone.kind, 'off');
 });
 
-test('a bar count nobody has approved is shown against whoever ran the shift, over set against short', () => {
+test('a bar count nobody has approved is shown against whoever ran the shift, short in full', () => {
   const row = waitingRow({
     personId: 'p-kojo', name: 'Kojo Mensah', at: '2026-11-14T22:00:00.000Z', phase: 'close',
     lines: [{ name: 'Star lager', variance: -4, price: 1500 }, { name: 'Malt', variance: 1, price: 1000 }],
   })!;
   assert.equal(row.kind, 'approval');
-  assert.equal(row.amount, 5000);
+  assert.equal(row.amount, 6000, 'the Malt over is in Suspense, not set against the Star short');
   assert.match(row.note, /Kojo ran that shift/);
   assert.equal(waitingRow({ personId: '', name: 'x', at: '', phase: 'close', lines: [{ name: 'Malt', variance: 2, price: 1000 }] }), null, 'only over: nothing owed');
 });

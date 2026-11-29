@@ -122,7 +122,9 @@ test('a closing count that comes up short goes on the closing bartender\'s accou
   assert.equal(out.ok, true);
   const [c] = w.tables.staff_charges;
   assert.equal(c.person_id, 'p-regina');
-  assert.equal(c.amount, 3_000 + 2_600 - 1_000, 'selling price, the malt over set against it');
+  assert.equal(c.amount, 3_000 + 2_600, 'selling price, short in full: the malt over waits in Suspense');
+  assert.match(c.note, /parked in Suspense, not set against it/);
+  assert.deepEqual(JSON.parse(c.lines).map((l) => l.name), ['Club', 'Gin 25cl'], 'only what is charged');
   assert.equal(c.decision, 'pending');
   assert.equal(c.answer_by, '2026-11-04T22:41:00.000Z');
   assert.deepEqual(c.$permissions, ['read("user:u-regina")'], 'readable by her, and managers by the collection');

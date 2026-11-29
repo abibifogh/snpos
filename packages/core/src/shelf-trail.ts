@@ -64,6 +64,7 @@ export const MOVE_WORDS: Record<string, string> = {
   transfer: 'Moved',
   made: 'Made here',
   used_to_make: 'Used to make something',
+  suspense: 'Surplus to trace (Suspense)',
 };
 
 const round = (n: number) => Number(n.toFixed(4));
@@ -116,7 +117,7 @@ export function shelfTrail(input: {
       what: MOVE_WORDS[m.type] ?? m.type,
       change: round(m.qty_delta || 0),
       after: after === undefined ? undefined : round(after),
-      where: loc ? (input.placeNames[loc] ?? 'A place no longer listed') : 'Everywhere',
+      where: loc ? (input.placeNames[loc] ?? (loc.startsWith('suspense_') ? 'Suspense' : 'A place no longer listed')) : 'Everywhere',
       note: m.note || undefined,
       by: m.created_by || undefined,
     });

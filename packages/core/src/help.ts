@@ -246,8 +246,9 @@ export const HELP_ARTICLES: HelpArticle[] = [
         + 'anything short at your close is yours.',
       ),
       p(
-        'Anything short is valued at selling price. A line over on the same count is set against it, so a bottle rung '
-        + 'up as the wrong size does not count twice. A count that only comes out over charges nobody.',
+        'Anything short is valued at selling price and charged in full. Anything over is not set against it: it waits '
+        + 'under Stock \u2192 Suspense until a manager traces it, usually to bottles carried out of the store room without '
+        + 'the move being recorded. A count that only comes out over charges nobody.',
       ),
       h('It is not final'),
       p(

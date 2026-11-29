@@ -7,8 +7,9 @@
  * and it happens here because nobody below an admin may write staff_charges:
  *
  *   raiseCountCharge  the notice lands: work out who answers for the count,
- *                     net what was over against what was short at selling
- *                     price, and put it on their account as NOT FINAL with
+ *                     price what was short at selling price (a surplus
+ *                     waits in Suspense, never set against it), and put it
+ *                     on their account as NOT FINAL with
  *                     a deadline. Tell them, and tell the managers.
  *   applyReply        a charge_replies row lands: the person's answer, a
  *                     manager's decision, or a decision taken back. Checked
@@ -66,7 +67,11 @@ export function sellingPricePerUnit(ingredientId, recipes, items, variants) {
   return best ? best.price : null;
 }
 
-/** Over set against short, at the price given. See nettedCount in core. */
+/**
+ * What a count charges: what was short, at the price given. A surplus is NOT
+ * set against it any more; it waits in Suspense to be traced. The name is
+ * kept so the two sides read alike. See nettedCount in core.
+ */
 export function nettedCount(diffs) {
   const lines = [];
   let short = 0;
@@ -76,15 +81,16 @@ export function nettedCount(diffs) {
     if (qty === 0) continue;
     const price = Math.max(0, Math.round(d.price || 0));
     const amount = Math.round(Math.abs(qty) * price) * Math.sign(qty);
-    if (amount < 0) short += -amount;
-    else over += amount;
-    lines.push({
-      name: d.name, qty, unit_price: price, amount, basis: d.basis ?? 'selling',
-      ...(d.ingredientId ? { ingredient_id: d.ingredientId } : {}),
-    });
+    if (amount < 0) {
+      short += -amount;
+      lines.push({
+        name: d.name, qty, unit_price: price, amount, basis: d.basis ?? 'selling',
+        ...(d.ingredientId ? { ingredient_id: d.ingredientId } : {}),
+      });
+    } else over += amount;
   }
   lines.sort((a, b) => a.amount - b.amount);
-  return { lines, short, over, owed: Math.max(0, short - over) };
+  return { lines, short, over, owed: short };
 }
 
 export const answerDeadline = (chargedAt, hours = ANSWER_HOURS) =>
@@ -408,7 +414,7 @@ export async function raiseCountCharge(ctx, notice, { now = new Date().toISOStri
     unit_price: net.owed,
     amount: net.owed,
     price_basis: net.lines.some((l) => l.basis === 'cost') ? 'custom' : 'selling',
-    note: net.over > 0 ? `Over on the same count, set against it: ${net.over}` : '',
+    note: net.over > 0 ? `Also over on this count, ${ctx.money ? ctx.money(net.over) : net.over} at selling price: parked in Suspense, not set against it.`.slice(0, 300) : '',
     charged_by: SYSTEM,
     charged_at: now,
     settled_total: 0,
