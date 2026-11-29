@@ -143,16 +143,19 @@ export function chargeRow(c: Charge, settlements: StaffSettlement[], money: (n: 
   };
 }
 
-/** A waiting bar count as a line: what is short less anything over on the same count, at selling price. */
+/**
+ * A waiting bar count as a line: what is short, at selling price. A surplus
+ * on the same count is not set against it; it waits in Suspense. See
+ * suspense.ts.
+ */
 export function waitingRow(w: WaitingCount): DeductionRow | null {
   let short = 0;
-  let over = 0;
   const shortNames: string[] = [];
   for (const l of w.lines) {
     const v = Math.round(Math.abs(l.variance) * Math.max(0, l.price));
-    if (l.variance < 0) { short += v; shortNames.push(`${Number(Math.abs(l.variance).toFixed(2))} ${l.name}`); } else if (l.variance > 0) over += v;
+    if (l.variance < 0) { short += v; shortNames.push(`${Number(Math.abs(l.variance).toFixed(2))} ${l.name}`); }
   }
-  const owed = short - over;
+  const owed = short;
   if (owed <= 0) return null;
   return {
     personId: w.personId, name: w.name, at: w.at, items: shortNames.join(', '), where: countWhere(w.phase),

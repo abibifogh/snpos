@@ -428,6 +428,12 @@ console.log('\n=== J2 — Count differences on: the count takes effect, and the 
   )]);
   const notices = __all('approval_notices') as any[];
   results.push(['J2 one notice, for the server', ok('kinds', notices.map((n) => n.kind), ['count_charge'])]);
+  // The Small over waits in Suspense: the bar reads 13, Suspense -1, and the business still owns 12.
+  const parkedSmall = (__all('stock_levels') as any[]).find((l) => l.location_id === 'suspense_bar' && l.ingredient_id === 'club-small');
+  const small = (__all('ingredients') as any[]).find((i) => i.$id === 'club-small');
+  results.push(['J2 the surplus is parked in Suspense, the total unchanged', ok(
+    'suspense / total', [parkedSmall?.qty, small?.current_qty], [-1, 12],
+  )]);
 
   let made = 0;
   const raised = await raiseCountCharge({
@@ -435,9 +441,9 @@ console.log('\n=== J2 — Count differences on: the count takes effect, and the 
     money: (n: number) => String(n), log: () => undefined, error: () => undefined,
   }, notices[0], { now: '2026-11-03T22:40:00.000Z' });
   const charge = (__all('staff_charges') as any[])[0];
-  results.push(['J2 charged to whoever ran the shift, at selling price, the over set against it', ok(
+  results.push(['J2 charged to whoever ran the shift, at selling price, the short in full', ok(
     'charge', [raised.ok, charge?.person_id, charge?.amount, charge?.decision, charge?.answer_by],
-    [true, 'p-regina', 3 * 1500 - 1000, 'pending', '2026-11-04T22:40:00.000Z'],
+    [true, 'p-regina', 3 * 1500, 'pending', '2026-11-04T22:40:00.000Z'],
   )]);
 
   // Agreed to be put back: the next drawer expects it, on its own line.
@@ -445,7 +451,7 @@ console.log('\n=== J2 — Count differences on: the count takes effect, and the 
   const methods = [{ $id: 'cash', kind: 'cash', counted_at_close: true, enabled: true, name: 'Cash', venue_id: 'main' }] as any[];
   const t = await expectedTakings({ ...shift, opening_floats: '{}' }, methods, [{ charge_id: charge.$id, amount: charge.amount, method_id: 'cash' }]);
   results.push(['J2 a put-back is expected in the drawer, and said apart', ok(
-    'expected / put back', [t.byMethod.cash, t.putBackTotal], [3500, 3500],
+    'expected / put back', [t.byMethod.cash, t.putBackTotal], [4500, 4500],
   )]);
 }
 

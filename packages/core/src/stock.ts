@@ -17,6 +17,8 @@ import type { FiledCheck } from './bar-count';
 import { levelFor, transferQty, transferMovements, purchaseLocation, saleLocation } from './locations';
 // What a sale actually pours from: a size's own rows win over the drink's.
 import { recipeFor, pourRowsFor, OWN_STOCK_QTY } from './variant-recipes';
+import { PARKS_SURPLUS } from './suspense';
+import { parkSurplus, unparkSurplus } from './suspense-store';
 import type { RecipeRow } from './recipe-card';
 import {
   levelPayload, readLevelPayload, rowsFromPayload, restoreProblem, LEVEL_PAYLOAD_MAX,
@@ -768,9 +770,10 @@ export async function saveBarCount(opts: {
       that has nothing to do with it.
     */
     let dropped: string[] = [];
+    let checkId = '';
     let wrote = true;
     try {
-      ({ dropped } = await saveDropping('shift_stock_checks', null, {
+      ({ dropped, id: checkId } = await saveDropping('shift_stock_checks', null, {
         venue_id: opts.venueId,
         shift_id: recordAs,
         ingredient_id: line.ingredientId,
@@ -855,6 +858,22 @@ export async function saveBarCount(opts: {
         current_qty: counted,
       }));
       if (!landed) { failed += 1; continue; }
+    }
+
+    /*
+      A SURPLUS ON THE BAR WAITS IN SUSPENSE.
+
+      The bar's figure is now what was counted. What it found over is almost
+      always stock carried out of the store room without the move being
+      recorded, so it is parked as "to trace" rather than added to what the
+      business owns: the total stays where it was until somebody traces it.
+      See suspense.ts.
+    */
+    if (variance > 0 && checkId && opts.shiftId && PARKS_SURPLUS.has(side)) {
+      await parkSurplus({
+        venueId: opts.venueId, module: side, userId: opts.userId, fresh: true,
+        lines: [{ checkId, ingredientId: line.ingredientId, qty: variance, shiftId: opts.shiftId, unitCost: line.unitCost }],
+      }).catch(() => undefined);
     }
 
     written += 1;
@@ -1055,6 +1074,15 @@ export async function approveBarCount(opts: {
     }));
     applied += 1;
 
+    // A surplus agreed on the bar's shift count waits in Suspense. See saveBarCount.
+    const side = countSide(count.lines);
+    if (delta > 0 && !isStoreCount(opts.shiftId) && PARKS_SURPLUS.has(side)) {
+      await parkSurplus({
+        venueId: opts.venueId, module: side, userId: opts.userId,
+        lines: [{ checkId, ingredientId, qty: delta, shiftId: opts.shiftId, unitCost: ing?.base_unit_cost ?? 0 }],
+      }).catch(() => undefined);
+    }
+
     const line = count.lines.find((l) => l.$id === checkId);
     for (const old of line ? olderWaiting(line, waiting) : []) {
       if (await setAside(old.$id, line!, opts.userId, when)) cleared += 1;
@@ -1253,7 +1281,13 @@ export async function adjustLevel(opts: {
   const all = await listAll<LocationStock & Doc>('stock_levels', [
     Query.equal('ingredient_id', ingredientId),
   ]).catch(() => []);
-  const total = all.reduce((s, l) => s + (l.$id === rows[0]?.$id ? next : l.qty), rows[0] ? 0 : next);
+  /*
+    Every other place as read, and this place as just written. Matched on the
+    place rather than the row: a row created a moment ago is already in the
+    list, and adding `next` for it as well counted the first stock at any new
+    place twice.
+  */
+  const total = all.filter((l) => l.location_id !== locationId).reduce((s, l) => s + l.qty, 0) + next;
   await db.updateDocument(DB_ID, 'ingredients', ingredientId, {
     current_qty: Number(total.toFixed(4)),
   }).catch(() => undefined);
@@ -1671,6 +1705,13 @@ export async function undoBarCount(opts: {
       undone_at: when,
       undone_by: opts.userId,
     }));
+  }
+
+  // And whatever it parked in Suspense comes back out with it.
+  if (PARKS_SURPLUS.has(countSide(count.lines))) {
+    await unparkSurplus({
+      venueId: opts.venueId, module: countSide(count.lines), checkIds: count.lines.map((l) => l.$id), userId: opts.userId,
+    }).catch(() => 0);
   }
 
   return { put_back, failed };

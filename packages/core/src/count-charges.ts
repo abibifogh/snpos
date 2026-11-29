@@ -131,17 +131,20 @@ export interface PricedDifference {
 }
 
 /**
- * What a count comes to, with anything over set against what is short.
+ * What a count charges: what was short, at selling price.
  *
- * A bottle over on the same count is very often the bottle short on the next
- * line, rung up as the wrong size; so the count is charged as one figure. A
- * count that only comes out over charges nobody, and is never paid out.
+ * A surplus used to be set against it, on the reasoning that a bottle over
+ * was often the bottle short on the next line rung up as the wrong size. It
+ * is not any more: a bar's surplus is parked in Suspense to be traced (see
+ * suspense.ts), and the shortage is charged in full. `over` is still worked
+ * out, to say so. A count that only comes out over charges nobody.
  */
 export function nettedCount(diffs: PricedDifference[]): {
+  /** The short lines only: what is charged. */
   lines: CountChargeLine[];
   short: number;
   over: number;
-  /** What is owed: short less over, never below nothing. */
+  /** What is owed: everything short. */
   owed: number;
 } {
   const lines: CountChargeLine[] = [];
@@ -152,16 +155,17 @@ export function nettedCount(diffs: PricedDifference[]): {
     if (qty === 0) continue;
     const price = Math.max(0, Math.round(d.price || 0));
     const amount = Math.round(Math.abs(qty) * price) * Math.sign(qty);
-    if (amount < 0) short += -amount;
-    else over += amount;
-    lines.push({
-      name: d.name, qty, unit_price: price, amount, basis: d.basis ?? 'selling',
-      ...(d.ingredientId ? { ingredient_id: d.ingredientId } : {}),
-    });
+    if (amount < 0) {
+      short += -amount;
+      lines.push({
+        name: d.name, qty, unit_price: price, amount, basis: d.basis ?? 'selling',
+        ...(d.ingredientId ? { ingredient_id: d.ingredientId } : {}),
+      });
+    } else over += amount;
   }
   // Short lines first: it is what the person is being asked about.
   lines.sort((a, b) => a.amount - b.amount);
-  return { lines, short, over, owed: Math.max(0, short - over) };
+  return { lines, short, over, owed: short };
 }
 
 /* ------------------------------------------------------------ the clock */

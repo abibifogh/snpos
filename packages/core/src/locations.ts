@@ -27,7 +27,8 @@
  */
 
 /** What a place is for. The kind decides where stock lands by default. */
-export type LocationKind = 'store' | 'counter';
+/** 'suspense' is never chosen by hand: it is where a bar count's surplus waits. See suspense.ts. */
+export type LocationKind = 'store' | 'counter' | 'suspense';
 
 export const LOCATION_KINDS: { value: LocationKind; label: string; help: string }[] = [
   {
@@ -88,9 +89,15 @@ export function saleLocation(locations: StockLocation[], module?: string): Stock
   return mine.find((l) => l.kind === 'counter') ?? mine[0] ?? null;
 }
 
-/** This side's places, in the order they should be offered. */
+/**
+ * This side's places, in the order they should be offered.
+ *
+ * Never Suspense: nothing is sold from it, delivered into it or counted in
+ * it. Stock only reaches it as a count's surplus, and leaves it when traced.
+ */
 export function openIn(locations: StockLocation[], module?: string): StockLocation[] {
   return locations
+    .filter((l) => l.kind !== 'suspense')
     .filter((l) => l.active !== false && (!module || (l.module ?? 'kitchen') === module))
     .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.name.localeCompare(b.name));
 }

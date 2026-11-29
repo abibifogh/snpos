@@ -9,11 +9,12 @@ import {
   purchasesFor, priceHistory, priceMoveNote, packProblem, hasPack, packSize,
   matches, sortStock, stockState, STOCK_SORTS, STOCK_STATES,
   groupRows, sortRows, toggleGroup, cycleSort, sortDir, sortPosition, normaliseName, bpWords, dateWords,
-  loadLocations, loadLevels, openIn, levelFor, canOpen, loadFeatures, isEnabled } from '@snpos/core';
+  loadLocations, loadLevels, openIn, levelFor, canOpen, loadFeatures, isEnabled, suspenseId } from '@snpos/core';
 import { SalesHistory } from '../components/SalesHistory';
 import { ShelfTrailModal } from '../components/ShelfTrail';
 import { TransferLog } from '../components/TransferLog';
 import { PurchaseLog } from '../components/PurchaseLog';
+import { SuspensePage } from '../components/Suspense';
 import type {
   StockSort, StockState, Module, Ingredient, Recipe, MenuItem, Doc, Settings, PurchaseRow,
   GroupChoice, SortChoice, StockLocation, LocationStock,
@@ -160,13 +161,13 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
   const decimals = settings?.currency_decimals ?? 2;
   const [params, setParams] = useSearchParams();
 
-  type Tab = 'ingredients' | 'places' | 'transfers' | 'purchases' | 'suppliers' | 'categories' | 'packs' | 'waste';
+  type Tab = 'ingredients' | 'places' | 'transfers' | 'purchases' | 'suspense' | 'suppliers' | 'categories' | 'packs' | 'waste';
   /*
     Which tab is in the address, read every time, so a link to another tab of
     this page (Waste from the sidebar, Places from Approvals) switches to it.
   */
   const asked = params.get('tab');
-  const askedTab: Tab = asked === 'places' || asked === 'transfers' || asked === 'purchases' || asked === 'suppliers' || asked === 'categories' || asked === 'packs' || asked === 'waste'
+  const askedTab: Tab = asked === 'places' || asked === 'transfers' || asked === 'purchases' || asked === 'suspense' || asked === 'suppliers' || asked === 'categories' || asked === 'packs' || asked === 'waste'
     ? asked : 'ingredients';
   const setTab = (t: Tab) => setParams((p) => { p.set('tab', t); return p; }, { replace: true });
   /**
@@ -178,6 +179,7 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
    */
   const [places, setPlaces] = useState<StockLocation[]>([]);
   const [levels, setLevels] = useState<LocationStock[]>([]);
+  const [parked, setParked] = useState<LocationStock[]>([]);
   /** Receive stock: the spend form, worded for a delivery. */
   // Opened from the sidebar's Receive stock link with the form already up.
   const [receiving, setReceiving] = useState(false);
@@ -284,6 +286,8 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
     const mine = openIn(await loadLocations('main'), module);
     setPlaces(mine);
     setLevels(mine.length > 1 ? await loadLevels(mine.map((l) => l.$id)) : []);
+    // What waits in Suspense, so the places still add up to the total. See suspense.ts.
+    setParked(module === 'bar' ? (await loadLevels([suspenseId('bar')])).filter((l) => Math.abs(l.qty) > 1e-9) : []);
   };
   useEffect(() => { load().catch((e) => setError(humanError(e))); }, []);
 
@@ -670,6 +674,8 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
           { value: 'transfers', label: 'Transfers' },
           // Every delivery, with the supplier and who took it in. Read only.
           { value: 'purchases', label: 'Purchases' },
+          // A bar count's surplus, waiting to be traced. The bar's only.
+          ...(module === 'bar' ? [{ value: 'suspense' as const, label: 'Suspense' }] : []),
           { value: 'suppliers', label: 'Suppliers' },
           { value: 'packs', label: 'Packs' },
           { value: 'categories', label: 'Stock categories' },
@@ -756,6 +762,8 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
         <LocationsPage side={module} />
       ) : tab === 'transfers' ? (
         <TransferLog module={module} />
+      ) : tab === 'suspense' && module === 'bar' ? (
+        <SuspensePage module={module} />
       ) : tab === 'purchases' ? (
         <PurchaseLog key={params.get('item') ?? ''} module={module} item={params.get('item') ?? undefined} />
       ) : tab === 'waste' ? (
@@ -815,6 +823,7 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
                     />
                     <th>Supplier</th><th>Used in</th>
                     {byPlace && places.map((p) => <th key={p.$id} className="num">{p.name}</th>)}
+                    {parked.length > 0 && <th className="num" title="A bar count's surplus, waiting to be traced">Suspense</th>}
                     <SortableTh
                       label={byPlace ? 'All places' : 'In stock'}
                       className="num"
@@ -886,6 +895,9 @@ export function StockPage({ module = 'kitchen' }: { module?: Module }) {
                         {byPlace && places.map((p) => (
                           <td key={p.$id} className="num">{levelFor(levels, i.$id, p.$id)}</td>
                         ))}
+                        {parked.length > 0 && (
+                          <td className="num dim">{levelFor(parked, i.$id, suspenseId('bar')) || ''}</td>
+                        )}
                         <td className="num">{i.current_qty} {i.unit}</td>
                         <td className="num dim">{i.par_level} {i.unit}</td>
                         <td className="num">{settings ? formatMoney(i.base_unit_cost, settings) : i.base_unit_cost}</td>

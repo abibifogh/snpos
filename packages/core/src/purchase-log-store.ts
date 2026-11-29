@@ -31,7 +31,7 @@ export async function loadPurchaseLog(opts: { venueId: string; from: string; to:
       const i = items.find((x) => x.$id === id);
       return { name: i?.name || 'An item no longer on the list', unit: i?.unit || '' };
     },
-    place: (id) => places.find((p) => p.$id === id)?.name || (id ? 'A place no longer listed' : 'Nowhere recorded'),
+    place: (id) => places.find((p) => p.$id === id)?.name || (id.startsWith('suspense_') ? 'Suspense' : id ? 'A place no longer listed' : 'Nowhere recorded'),
     supplier: (id) => suppliers.find((s) => s.$id === id)?.name,
   });
 }

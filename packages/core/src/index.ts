@@ -102,6 +102,8 @@ export * from './transfer-log';
 export * from './transfer-log-store';
 export * from './purchase-log';
 export * from './purchase-log-store';
+export * from './suspense';
+export * from './suspense-store';
 export * from './staff-charges-store';
 export * from './shelf-trail';
 export * from './spend-history';

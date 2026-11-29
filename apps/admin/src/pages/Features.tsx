@@ -65,7 +65,7 @@ const LABELS: Record<string, { title: string; blurb: string; to?: string; toLabe
     title: 'Bar count differences go on the bartender\'s account',
     blurb:
       'A bar count takes effect the moment it is saved: no approval, the shelf moves to what was counted. Anything '
-      + 'short, less anything over on the same count, at selling price, goes on the account of whoever answers for it '
+      + 'short, at selling price, goes on the account of whoever answers for it (anything over waits under Stock › Suspense to be traced) '
       + '(the closing shift, or for an opening count the shift before) as a deduction that is not final. They answer on '
       + 'the till: take it from my pay, I will put it back at my next shift, or I want to explain. A manager or the '
       + 'auditor decides under Checks › Differences; accepted or unanswered is deducted at the deadline. Final '
