@@ -16,7 +16,8 @@ const linkFor = (f: FollowUp): string | null =>
     : f.ref_kind === 'shift' ? (f.auto_key?.startsWith('nocount:') ? '/counts?tab=missed' : '/shifts')
       : f.ref_kind === 'count' ? '/todo?tab=decide'
         : f.ref_kind === 'month' ? '/differences?tab=hive'
-          : null;
+          : f.auto_key?.startsWith('suspense:') ? `/stock?side=${f.auto_key.split(':')[1] || 'bar'}&tab=suspense`
+            : null;
 
 /**
  * To follow up: everything with a due day, and what was done this week.

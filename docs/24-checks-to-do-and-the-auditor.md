@@ -63,14 +63,19 @@ Each morning at `remind_hour`, whoever has something due or overdue gets one ema
 - **Purchases** (Stock › Purchases) lists every delivery put into stock for any dates: product, quantity, price per unit, total, supplier, the place it was put down in and who received it, as lines or totalled by product or by supplier, with a spreadsheet. The supplier is read from the spend behind the delivery (its supplier, then its payee), falling back to the "Bought from" note. See `purchase-log.ts`. A product's Prices window links to it, opened on that product for the last year.
 - **The Shelf history takes dates.** From and To instead of a fixed 30 days. It is read from the first day chosen up to today, so "then held" stays true, and shown up to the last day chosen.
 
-## Suspense: a bar count's surplus
+## Suspense: every count's surplus
 
-A bar shift count that finds more than expected sets the bar to what was counted, as before, and parks the surplus in **Suspense** (`suspense_bar`, a place of kind `suspense`) as a negative level, so the business total does not grow. See `suspense.ts` and `suspense-store.ts`.
+Any count that finds more than expected (the bar's or the kitchen's shift count, or a store-room count on either side) sets that place to what was counted, as before, and parks the surplus in that side's **Suspense** (`suspense_bar`, `suspense_kitchen`; places of kind `suspense`) as a negative level, so the business total does not grow. See `suspense.ts` and `suspense-store.ts`.
 
-- **Parked** on save (`saveBarCount`), on approval (`approveBarCount`), and taken back with the count (`undoBarCount`). Each is a `suspense` movement keyed to the count line (`ref_type` `count_surplus`, or `count_surplus_undo`), so a line is parked once. A till parks before the Suspense place exists; an admin or manager opening Stock › Suspense creates its row.
-- **Traced** on Stock › Suspense. "Came from the store room" is a transfer from the store room into Suspense, so the total is unchanged. "Keep as found stock" is an adjustment with a reason, so the total goes up. More traced than found can be sent back.
+- **Parked** when the count moves the shelf: on save (`saveBarCount`) or on approval (`approveBarCount`), and taken back with the count (`undoBarCount`). Each is a `suspense` movement keyed to the count line (`ref_type` `count_surplus`, or `count_surplus_undo`), so a line is parked once. Its `to_location_id` is the place whose count found it. A side kept as one running figure, with no places, has nowhere to hold it apart and is not parked; nor is the shop, whose goods are the makers'.
+- **On To do**, one row per item waiting, oldest first, worth its cost, under "Suspense to trace", and in the menu badge. The hourly sweep also raises a follow-up per item for a manager, due two days after it started waiting (`suspense:<side>:<item>`), closed by itself once traced, and it goes in the morning email when due.
+- **Traced** from To do or Stock › Suspense, in one window (`TraceModal`):
+  - *It came from another place*: a transfer from there into Suspense, the total unchanged. The place suggested is the other end of the side from where it was found.
+  - *A later count there already took it off*: an adjustment (`suspense_counted`), so the bottles are not taken off twice.
+  - *Keep it as found stock*: an adjustment with a reason (`suspense_found`), the total goes up.
+  - More traced than found can be sent back.
 - **Never** sold from, delivered into, counted in or offered as a place: `openIn` leaves it out, and so does the server's pour.
 - **No netting.** A surplus is no longer set against a shortage on the same count. The shortage is charged in full (`nettedCount`, on both sides, and the deductions report).
-- **After the fact.** "Park an earlier month's surpluses" lists every unparked surplus on the bar's shift counts that month (November 2026 by default). It leaves out, unless ticked, any item the store room was counted for afterwards, since that count already corrected the store room. It is safe to run twice. Charges already raised do not change.
+- **After the fact.** "Park an earlier month's surpluses" (bar only) lists every unparked surplus on the bar's shift counts that month (November 2026 by default). It leaves out, unless ticked, any item the store room was counted for afterwards, since that count already corrected the store room. It is safe to run twice. Charges already raised do not change.
 
 Also fixed in `adjustLevel` and the server's pour: the first stock at a new place was counted twice in the business total.

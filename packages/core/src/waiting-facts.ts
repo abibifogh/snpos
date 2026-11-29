@@ -17,6 +17,8 @@ import { nameBook } from './staff-words';
 import { loadSellingPrices } from './staff-charges-store';
 import { atSellingPrice } from './waiting-lines';
 import { ordersWaiting } from './purchase-orders-store';
+import { loadAllSuspense } from './suspense-store';
+import { suspenseTodoWords } from './suspense';
 
 /**
  * Everything waiting for somebody senior, read once.
@@ -124,8 +126,35 @@ export async function loadWaiting(venueId: string, money: (minor: number) => str
     };
   });
 
+  /*
+    Suspense: a count's surplus waiting to be traced, one row per item and
+    side. Whoever can set up places traces it, from the row. See suspense.ts.
+  */
+  const suspense = await loadAllSuspense().catch(() => []);
+  const parkShifts = [...new Set(suspense.flatMap((s) => s.data.waits.map((w) => w.lastShift ?? '')).filter((id) => id && !shifts.some((x) => x.$id === id)))];
+  const moreShifts = parkShifts.length
+    ? await listAll<Shift>('shifts', [Query.equal('$id', parkShifts.slice(0, 100))]).catch(() => [] as Shift[])
+    : [];
+  const codeOf = (id?: string) => [...shifts, ...moreShifts].find((x) => x.$id === id)?.code;
+  const suspenseItems: WaitingItem[] = suspense.flatMap(({ module, data }) => data.items.map((i) => {
+    const wait = data.waits.find((w) => w.ingredientId === i.ingredientId);
+    const place = places.find((p) => p.$id === wait?.lastPlace);
+    const w = suspenseTodoWords({
+      name: i.name, unit: i.unit, level: i.level, side: module, parks: wait?.parks ?? 0,
+      place: place?.name, shiftCode: codeOf(wait?.lastShift),
+    });
+    return {
+      id: `suspense:${module}:${i.ingredientId}`, kind: 'suspense' as const, title: w.title, detail: w.detail,
+      by: wait?.lastBy, at: wait?.since ?? '', value: Math.round(Math.abs(i.level) * i.unitCost),
+      ref: {
+        kind: 'suspense' as const, module, ingredientId: i.ingredientId, name: i.name, unit: i.unit,
+        level: i.level, unitCost: i.unitCost, placeId: wait?.lastPlace,
+      },
+    };
+  }));
+
   return {
-    items: [...items, ...cleanItems, ...askItems],
+    items: [...items, ...cleanItems, ...askItems, ...suspenseItems],
     names,
     spends: new Map(pendingSpends.map((s) => [s.$id, s])),
     tabShifts: new Map(tabShifts.map((s) => [s.$id, s])),

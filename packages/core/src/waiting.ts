@@ -14,7 +14,7 @@
  */
 
 /** What kind of thing is waiting. The filter chips are these, plus "all". */
-export type WaitingKind = 'count' | 'spend' | 'shelf' | 'tab' | 'order' | 'clean' | 'stock';
+export type WaitingKind = 'count' | 'spend' | 'shelf' | 'tab' | 'order' | 'clean' | 'stock' | 'suspense';
 
 export const WAITING_KIND_WORDS: Record<WaitingKind, string> = {
   count: 'Counts',
@@ -24,6 +24,7 @@ export const WAITING_KIND_WORDS: Record<WaitingKind, string> = {
   order: 'Orders to suppliers',
   clean: 'Cleaning',
   stock: 'Stock asked for',
+  suspense: 'Suspense to trace',
 };
 
 /** How the page finds the thing again when a button on the row is pressed. */
@@ -35,7 +36,12 @@ export type WaitingRef =
   | { kind: 'tab'; shiftId: string; module: string; venueId: string }
   | { kind: 'order'; orderId: string }
   | { kind: 'clean'; logId: string }
-  | { kind: 'stock'; requestId: string };
+  | { kind: 'stock'; requestId: string }
+  /** What the trace needs, carried on the row: there is nothing else to read. */
+  | {
+    kind: 'suspense'; module: string; ingredientId: string; name: string; unit: string;
+    level: number; unitCost: number; placeId?: string;
+  };
 
 export interface WaitingItem {
   /** Unique across kinds, so a list of mixed rows can key on it. */
@@ -284,7 +290,7 @@ export function waitingList(input: WaitingInput): WaitingItem[] {
 
 /** How many of each kind, for the chips. */
 export function waitingCounts(items: WaitingItem[]): Record<WaitingKind, number> {
-  const counts: Record<WaitingKind, number> = { count: 0, spend: 0, shelf: 0, tab: 0, order: 0, clean: 0, stock: 0 };
+  const counts: Record<WaitingKind, number> = { count: 0, spend: 0, shelf: 0, tab: 0, order: 0, clean: 0, stock: 0, suspense: 0 };
   for (const i of items) counts[i.kind] += 1;
   return counts;
 }

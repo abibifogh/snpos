@@ -172,3 +172,19 @@ test('a database without follow-ups is left alone', async () => {
   w.ctx.db.listDocuments = async (_d, table) => { if (table === 'follow_ups') throw new Error('Collection not found'); return { documents: [] }; };
   assert.deepEqual(await sweepFollowUps(w.ctx, { now: NOW }), { skipped: 'no follow_ups collection' });
 });
+
+test('a surplus waiting in Suspense is chased two days on, and the follow-up names the item', () => {
+  const wanted = wantedFollowUps({
+    suspense: [
+      { module: 'bar', ingredient_id: 'club', name: 'Club soda', level: -6, since: '2026-11-20T22:00:00Z' },
+      { module: 'kitchen', ingredient_id: 'oil', name: 'Oil', level: 2, since: '2026-11-21T09:00:00Z' },
+      { module: 'bar', ingredient_id: 'gin', name: 'Gin', level: 0, since: '2026-11-21T09:00:00Z' },
+    ],
+  }, { now: '2026-11-22T09:00:00Z', timeZone: 'UTC', money: (n) => String(n) });
+  const keys = wanted.map((w) => w.auto_key);
+  assert.deepEqual(keys, ['suspense:bar:club', 'suspense:kitchen:oil'], 'nothing waiting, nothing chased');
+  assert.match(wanted[0].title, /Trace Club soda in the bar's Suspense/);
+  assert.equal(wanted[0].due_on, '2026-11-22');
+  assert.equal(wanted[0].for_role, 'manager');
+  assert.match(wanted[1].title, /Send back what was traced over on Oil in the kitchen's Suspense/);
+});

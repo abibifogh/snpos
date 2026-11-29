@@ -18,10 +18,11 @@ import { requestStage } from './core/stock-requests.ts';
 import { loadWaiting } from './core/waiting-facts.ts';
 import { ownedChoices } from './core/intake-restock.ts';
 import {
-  barCountSheet, relinkShelves, pourMissedSales, unpouredForShift, saveBarCount, hasOpeningCount,
+  barCountSheet, relinkShelves, pourMissedSales, unpouredForShift, saveBarCount, hasOpeningCount, approveBarCount,
 } from './core/stock.ts';
+import { traceSuspense } from './core/suspense-store.ts';
 import { applyQuantityCorrection, createOrder, loadOpenOrders, orderItemsFor } from './core/orders.ts';
-import { unheldWords } from './core/bar-count.ts';
+import { unheldWords, storeCountId } from './core/bar-count.ts';
 import {
   postShift, postSettlement, postTipsPaid, postTaxRemitted, hanging, lockPeriod,
 } from './core/ledger.ts';
@@ -385,6 +386,50 @@ console.log('\n=== J — the same count once the database has the column ===');
     'club level',
     (await barCountSheet('main')).find((r) => r.ingredientId === 'club-large')?.expected,
     48,
+  )]);
+}
+
+console.log('\n=== J3 — A store-room surplus waits in Suspense too, and is on To do until traced ===');
+{
+  __reset();
+  __seed('stock_locations', [
+    { $id: 'counter', venue_id: 'main', name: 'Bar counter', kind: 'counter', module: 'bar', active: true },
+    { $id: 'back', venue_id: 'main', name: 'Back store', kind: 'store', module: 'bar', active: true },
+  ]);
+  __seed('ingredients', shelves.map((i) => ({ ...i, current_qty: i.current_qty + 10 })));
+  __seed('stock_levels', shelves.flatMap((i, n) => [
+    { $id: `c${n}`, ingredient_id: i.$id, location_id: 'counter', qty: i.current_qty },
+    { $id: `b${n}`, ingredient_id: i.$id, location_id: 'back', qty: 10 },
+  ]));
+  const sheet = await barCountSheet('main', 'back');
+  // Four more Large in the back store than the books say: held for an admin, as a store count is.
+  const out = await saveBarCount({
+    venueId: 'main', locationId: 'back', phase: 'close', userId: 'u-esi',
+    lines: sheet.map((r) => ({ ...r, countedText: r.ingredientId === 'club-large' ? String(r.expected + 4) : String(r.expected) })),
+  });
+  results.push(['J3 held for an admin, nothing parked yet', ok(
+    'pending / suspense rows', [out.pending, (__all('stock_levels') as any[]).filter((l) => l.location_id === 'suspense_bar').length], [1, 0],
+  )]);
+  await approveBarCount({ venueId: 'main', shiftId: storeCountId('back'), phase: 'close', userId: 'u-admin' });
+  const level = (loc: string, id = 'club-large') => (__all('stock_levels') as any[]).find((l) => l.location_id === loc && l.ingredient_id === id)?.qty;
+  const total = () => (__all('ingredients') as any[]).find((i) => i.$id === 'club-large')?.current_qty;
+  results.push(['J3 agreed: the store reads what was counted, Suspense holds the four, the total is unchanged', ok(
+    'back / suspense / total', [level('back'), level('suspense_bar'), total()], [14, -4, 58],
+  )]);
+  const park = (__all('stock_movements') as any[]).find((m) => m.ref_type === 'count_surplus');
+  results.push(['J3 the park remembers which place counted it', ok('to_location_id', park?.to_location_id, 'back')]);
+  const todo = (await loadWaiting('main', String)).items.filter((i) => i.kind === 'suspense');
+  results.push(['J3 on To do, one row', ok('rows', todo.map((i) => [i.id, i.title]), [['suspense:bar:club-large', 'Club · Large: 4 bottle to trace']])]);
+  // A later count of the bar found it four short: they had come back from the bar unrecorded.
+  await traceSuspense({
+    venueId: 'main', module: 'bar', ingredientId: 'club-large', name: 'Club · Large', unit: 'bottle',
+    qty: 4, waiting: -4, how: 'counted', storeId: 'counter', storeName: 'Bar counter', userId: 'u-admin',
+  });
+  results.push(['J3 traced as already counted off: Suspense clears, the total is what is there', ok(
+    'suspense / total', [level('suspense_bar'), total()], [0, 62],
+  )]);
+  results.push(['J3 and To do is clear', ok(
+    'rows', (await loadWaiting('main', String)).items.filter((i) => i.kind === 'suspense').length, 0,
   )]);
 }
 
