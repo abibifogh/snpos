@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  recipeFor, hasOwnRecipe, ingredientNameFor, OWN_STOCK_QTY,
+  recipeFor, hasOwnRecipe, ingredientNameFor, OWN_STOCK_QTY, pourRowsFor, lineAddonIds,
   countedAsWarning, drinkStockIsSpare, sizesNeedOwnStock,
 } from '../variant-recipes.ts';
 
@@ -161,4 +161,20 @@ test('an addon recipe is not the drink saying what it pours', () => {
   // leave the sizes without shelves again.
   const rows = [{ menu_item_id: 'club', ingredient_id: 'syrup', qty_per_unit: 1, addon_option_id: 'shot' }];
   assert.equal(sizesNeedOwnStock(rows, 'club', 'bar'), true);
+});
+
+test('a sold line pours the drink and every add-on chosen with it', () => {
+  const rows = [
+    { menu_item_id: 'gin-tonic', ingredient_id: 'gin', qty_per_unit: 0.05 },
+    { menu_item_id: 'gin-tonic', ingredient_id: 'tonic', qty_per_unit: 1 },
+    { menu_item_id: '', addon_option_id: 'double', ingredient_id: 'gin', qty_per_unit: 0.05 },
+    { menu_item_id: '', addon_option_id: 'lime', ingredient_id: 'lime', qty_per_unit: 0.25 },
+  ];
+  const line = { menu_item_id: 'gin-tonic', addons: JSON.stringify([{ option_id: 'double', name: 'Double' }]) };
+  assert.deepEqual(pourRowsFor(rows, line).map((r) => r.ingredient_id), ['gin', 'tonic', 'gin']);
+  // No add-ons, or ones nobody can read: the drink still pours.
+  assert.deepEqual(pourRowsFor(rows, { menu_item_id: 'gin-tonic', addons: 'garbled' }).map((r) => r.ingredient_id), ['gin', 'tonic']);
+  // An add-on on a drink with no recipe of its own still pours itself.
+  assert.deepEqual(pourRowsFor(rows, { menu_item_id: 'soda', addons: JSON.stringify([{ option_id: 'lime' }]) }).map((r) => r.ingredient_id), ['lime']);
+  assert.deepEqual(lineAddonIds(JSON.stringify([{ option_id: 'a' }, { name: 'b' }])), ['a']);
 });

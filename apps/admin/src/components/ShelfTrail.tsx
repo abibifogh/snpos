@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Modal, Notice, Spinner } from '@snpos/ui';
 import { humanError } from '../lib';
-import { loadShelfTrail, shelfTrail, trailWarning, dateTimeWords } from '@snpos/core';
+import { loadShelfTrail, shelfTrail, trailWarning, dateTimeWords, loadStaffNames, nameFrom } from '@snpos/core';
 import type { TrailRow } from '@snpos/core';
 
 const DAYS = 30;
@@ -21,6 +21,8 @@ export function ShelfTrailModal({ ingredient, unit, place, onClose }: {
 }) {
   const [rows, setRows] = useState<TrailRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [names, setNames] = useState<Map<string, string>>(new Map());
+  useEffect(() => { loadStaffNames().then(setNames).catch(() => undefined); }, []);
 
   useEffect(() => {
     loadShelfTrail('main', ingredient.$id, Date.now() - DAYS * 86_400_000)
@@ -60,7 +62,9 @@ export function ShelfTrailModal({ ingredient, unit, place, onClose }: {
                   <td className="small dim" style={{ whiteSpace: 'nowrap' }}>{dateTimeWords(r.at)}</td>
                   <td>
                     <div style={{ fontWeight: 550 }}>{r.what}</div>
-                    {r.note && <div className="small dim">{r.note}</div>}
+                    {(r.note || r.by) && (
+                      <div className="small dim">{[r.note, r.by ? `by ${nameFrom(names, r.by)}` : ''].filter(Boolean).join(' · ')}</div>
+                    )}
                   </td>
                   <td className="small">{r.where}</td>
                   <td className="num">{r.change === undefined ? '' : n(r.change)}</td>

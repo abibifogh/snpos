@@ -16,7 +16,7 @@ import {
 import type { FiledCheck } from './bar-count';
 import { levelFor, transferQty, transferMovements, purchaseLocation, saleLocation } from './locations';
 // What a sale actually pours from: a size's own rows win over the drink's.
-import { recipeFor, OWN_STOCK_QTY } from './variant-recipes';
+import { recipeFor, pourRowsFor, OWN_STOCK_QTY } from './variant-recipes';
 import type { RecipeRow } from './recipe-card';
 import {
   levelPayload, readLevelPayload, rowsFromPayload, restoreProblem, LEVEL_PAYLOAD_MAX,
@@ -1990,7 +1990,7 @@ export async function pourMissedSales(opts: {
 
   const lines = await listByIds<{
     $id: string; order_id: string; menu_item_id: string; variant_id?: string;
-    qty?: number; status?: string; name_snapshot?: string;
+    qty?: number; status?: string; name_snapshot?: string; addons?: string;
   }>('order_items', 'order_id', mine.map((o) => o.$id)).catch(() => []);
 
   let poured = 0;
@@ -2018,7 +2018,8 @@ export async function pourMissedSales(opts: {
     ]).catch(() => ({ total: 1 }));
     if ((already.total ?? 1) > 0) continue;
 
-    const applies = recipeFor(recipes as unknown as RecipeRow[], line.menu_item_id, line.variant_id);
+    // The drink and every add-on chosen with it. See pourRowsFor.
+    const applies = pourRowsFor(recipes as unknown as RecipeRow[], line);
     /*
       Counted rather than passed over in silence.
 

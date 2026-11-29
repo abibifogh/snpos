@@ -2,6 +2,7 @@ import { Client, Databases, Query } from 'node-appwrite';
 import { surplusPayment } from './duplicate-payment.js';
 import { linePrice, linePrep, isVoid, tillSale, addonsPriced } from './reprice.js';
 import { settleBill } from './settle-bill.js';
+import { lineAddonIds } from './addons.js';
 import {
   totalsFor, rateFor, flatFor, splitSale, queueMinutes, quotedWait,
   parseWindows, waitIncludingOpening, cookTimeOf,
@@ -289,7 +290,19 @@ async function pourFromBottles({ db, DB_ID, order, lines, log }) {
     const recipes = await db.listDocuments(DB_ID, 'recipes', [
       Query.equal('menu_item_id', line.menu_item_id), Query.limit(50),
     ]).catch(() => ({ documents: [] }));
-    if (recipes.documents.length === 0) continue;
+    /*
+      And each add-on chosen with it. An option with stock behind it (a
+      double, an extra shot, a mixer) was priced and never poured, so every
+      count found it missing and charged it to the bar. Mirrors pourRowsFor
+      in core.
+    */
+    const addonIds = lineAddonIds(line.addons);
+    const addonRows = addonIds.length
+      ? await db.listDocuments(DB_ID, 'recipes', [
+        Query.equal('addon_option_id', addonIds), Query.limit(100),
+      ]).then((r) => r.documents).catch(() => [])
+      : [];
+    if (recipes.documents.length === 0 && addonRows.length === 0) continue;
 
     /*
       What was actually sold, not what the drink is called.
@@ -306,7 +319,11 @@ async function pourFromBottles({ db, DB_ID, order, lines, log }) {
     */
     const mine = recipes.documents.filter((r) => !r.addon_option_id);
     const own = line.variant_id ? mine.filter((r) => r.variant_id === line.variant_id) : [];
-    const applies = own.length > 0 ? own : mine.filter((r) => !r.variant_id);
+    const applies = [
+      ...(own.length > 0 ? own : mine.filter((r) => !r.variant_id)),
+      // One pour per option chosen, in the order they were chosen.
+      ...addonIds.flatMap((id) => addonRows.filter((r) => r.addon_option_id === id)),
+    ];
 
     for (const r of applies) {
       const ingredient = await db.getDocument(DB_ID, 'ingredients', r.ingredient_id).catch(() => null);

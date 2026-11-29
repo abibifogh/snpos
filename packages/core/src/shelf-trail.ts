@@ -21,6 +21,8 @@ export interface TrailMove {
   note?: string | null;
   ref_type?: string | null;
   shift_id?: string | null;
+  /** Who made the movement, where somebody did. */
+  created_by?: string | null;
 }
 
 export interface TrailCheck {
@@ -49,6 +51,8 @@ export interface TrailRow {
   note?: string;
   /** A count still waiting: the reason a figure has not moved. */
   waiting?: boolean;
+  /** Who did it, as an id. The screen turns it into a name. */
+  by?: string;
 }
 
 export const MOVE_WORDS: Record<string, string> = {
@@ -114,6 +118,7 @@ export function shelfTrail(input: {
       after: after === undefined ? undefined : round(after),
       where: loc ? (input.placeNames[loc] ?? 'A place no longer listed') : 'Everywhere',
       note: m.note || undefined,
+      by: m.created_by || undefined,
     });
   }
 
@@ -144,6 +149,6 @@ export function trailWarning(rows: TrailRow[]): string | null {
   const waiting = rows.filter((r) => r.waiting);
   if (waiting.length === 0) return null;
   return `${waiting.length === 1 ? 'A count of this is' : `${waiting.length} counts of this are`} waiting for `
-    + 'approval. Until it is approved, refused or charged on Approvals, the shelf figure — and so what '
+    + 'approval. Until it is approved, refused or charged on To do, the shelf figure — and so what '
     + 'the next count expects — has not moved for it.';
 }
