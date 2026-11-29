@@ -17,7 +17,7 @@ import type { FiledCheck } from './bar-count';
 import { levelFor, transferQty, transferMovements, purchaseLocation, saleLocation } from './locations';
 // What a sale actually pours from: a size's own rows win over the drink's.
 import { recipeFor, pourRowsFor, OWN_STOCK_QTY } from './variant-recipes';
-import { PARKS_SURPLUS } from './suspense';
+import { parksSurplus } from './suspense';
 import { parkSurplus, unparkSurplus } from './suspense-store';
 import type { RecipeRow } from './recipe-card';
 import {
@@ -861,18 +861,23 @@ export async function saveBarCount(opts: {
     }
 
     /*
-      A SURPLUS ON THE BAR WAITS IN SUSPENSE.
+      EVERY SURPLUS WAITS IN SUSPENSE.
 
-      The bar's figure is now what was counted. What it found over is almost
-      always stock carried out of the store room without the move being
+      The place's figure is now what was counted. What it found over is almost
+      always stock carried in from another place without the move being
       recorded, so it is parked as "to trace" rather than added to what the
       business owns: the total stays where it was until somebody traces it.
-      See suspense.ts.
+      The bar's counts, the kitchen's and every store room's alike, wherever
+      there is a place to count. A side kept as one running figure has
+      nowhere to hold it apart, so it is not parked. See suspense.ts.
     */
-    if (variance > 0 && checkId && opts.shiftId && PARKS_SURPLUS.has(side)) {
+    if (variance > 0 && checkId && counter && parksSurplus(side)) {
       await parkSurplus({
         venueId: opts.venueId, module: side, userId: opts.userId, fresh: true,
-        lines: [{ checkId, ingredientId: line.ingredientId, qty: variance, shiftId: opts.shiftId, unitCost: line.unitCost }],
+        lines: [{
+          checkId, ingredientId: line.ingredientId, qty: variance, shiftId: opts.shiftId ?? '',
+          unitCost: line.unitCost, placeId: counter.$id, placeName: counter.name,
+        }],
       }).catch(() => undefined);
     }
 
@@ -1074,12 +1079,15 @@ export async function approveBarCount(opts: {
     }));
     applied += 1;
 
-    // A surplus agreed on the bar's shift count waits in Suspense. See saveBarCount.
+    // A surplus agreed on any count waits in Suspense. See saveBarCount.
     const side = countSide(count.lines);
-    if (delta > 0 && !isStoreCount(opts.shiftId) && PARKS_SURPLUS.has(side)) {
+    if (delta > 0 && counter && parksSurplus(side)) {
       await parkSurplus({
         venueId: opts.venueId, module: side, userId: opts.userId,
-        lines: [{ checkId, ingredientId, qty: delta, shiftId: opts.shiftId, unitCost: ing?.base_unit_cost ?? 0 }],
+        lines: [{
+          checkId, ingredientId, qty: delta, shiftId: isStoreCount(opts.shiftId) ? '' : opts.shiftId,
+          unitCost: ing?.base_unit_cost ?? 0, placeId: counter.$id, placeName: counter.name,
+        }],
       }).catch(() => undefined);
     }
 
@@ -1708,7 +1716,7 @@ export async function undoBarCount(opts: {
   }
 
   // And whatever it parked in Suspense comes back out with it.
-  if (PARKS_SURPLUS.has(countSide(count.lines))) {
+  if (parksSurplus(countSide(count.lines))) {
     await unparkSurplus({
       venueId: opts.venueId, module: countSide(count.lines), checkIds: count.lines.map((l) => l.$id), userId: opts.userId,
     }).catch(() => 0);

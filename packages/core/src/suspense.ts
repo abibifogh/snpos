@@ -31,8 +31,14 @@ export const suspenseId = (module: string): string => `suspense_${module}`;
 
 export const isSuspenseId = (id?: string | null): boolean => !!id && id.startsWith('suspense_');
 
-/** The side whose counts park their surplus. The bar's, as asked. */
-export const PARKS_SURPLUS = new Set(['bar']);
+/**
+ * The sides whose counts park their surplus: every side kept by place. The
+ * shop is not one: its products belong to their makers and are counted
+ * against what each maker delivered. See consignment.ts.
+ */
+export const PARKS_SURPLUS = new Set(['bar', 'kitchen']);
+
+export const parksSurplus = (side?: string | null): boolean => PARKS_SURPLUS.has(side ?? 'bar');
 
 /** A counted line, as far as parking needs one. */
 export interface SurplusCheck {
@@ -50,17 +56,25 @@ export interface SurplusCheck {
 }
 
 /**
- * Whether this line's surplus belongs in Suspense: a bar shift count (not a
- * store-room stocktake) that found more than expected and moved the shelf.
+ * Whether this line's surplus belongs in Suspense: any count on a side kept
+ * by place, a shift's or a store room's, that found more than expected and
+ * moved the shelf.
  */
 export function parkable(c: SurplusCheck): boolean {
-  const side = c.module ?? 'bar';
-  if (!PARKS_SURPLUS.has(side)) return false;
-  if (!c.shift_id || c.shift_id.startsWith('store:')) return false;
+  if (!parksSurplus(c.module)) return false;
+  if (!c.shift_id) return false;
   if (!(Number(c.variance_qty ?? 0) > 0)) return false;
   if (c.applied === false || c.rejected_at || c.undone_at) return false;
   return true;
 }
+
+/**
+ * Whether an earlier line can be parked after the fact: the bar's shift
+ * counts only, as the pass was asked for. A past store-room count's surplus
+ * has been corrected by everything since, and parking it now would be a guess.
+ */
+export const parkableLater = (c: SurplusCheck): boolean =>
+  parkable(c) && (c.module ?? 'bar') === 'bar' && !(c.shift_id ?? '').startsWith('store:');
 
 /** A Suspense level in words: what it is waiting for. */
 export function suspenseWords(level: number, unit = ''): string {
@@ -100,7 +114,7 @@ export function parkCandidates(
 ): ParkCandidate[] {
   return checks
     .filter((c) => (c.$createdAt ?? '') >= window.from && (c.$createdAt ?? '') <= window.to)
-    .filter((c) => parkable(c) && !parked.has(c.$id))
+    .filter((c) => parkableLater(c) && !parked.has(c.$id))
     .map((c) => {
       const at = c.$createdAt ?? '';
       const later = storeChecks
@@ -123,12 +137,105 @@ export function parkCandidates(
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 
+/**
+ * How a trace is recorded.
+ *
+ *   store    it came from another place, the store room most often: moved
+ *            from there into Suspense, the total unchanged
+ *   found    it is genuinely found stock: kept, with a reason
+ *   counted  a later count of the place it came from already took it off
+ *            that place's figure: kept, so it is not taken off twice
+ *   back     more was traced than was found: moved back
+ */
+export type TraceHow = 'store' | 'found' | 'counted' | 'back';
+
 /** Why a trace cannot be recorded, or null. */
-export function traceProblem(opts: { qty: number; waiting: number; how: 'store' | 'found' | 'back'; note?: string; storeId?: string }): string | null {
+export function traceProblem(opts: { qty: number; waiting: number; how: TraceHow; note?: string; storeId?: string }): string | null {
   if (!Number.isFinite(opts.qty) || !(opts.qty > 0)) return 'Say how much.';
   const room = Math.abs(opts.waiting);
   if (opts.qty > room + 1e-9) return `Only ${Number(room.toFixed(4))} ${opts.how === 'back' ? 'can go back' : 'is waiting to be traced'}.`;
-  if ((opts.how === 'store' || opts.how === 'back') && !opts.storeId) return 'Choose the store room.';
+  if (opts.how !== 'found' && !opts.storeId) return 'Choose where it came from.';
   if (opts.how === 'found' && (opts.note ?? '').trim().length < 3) return 'Say why it is kept as found stock.';
   return null;
+}
+
+/** A movement in or out of Suspense, as far as the waiting list needs one. */
+export interface SuspenseMoveLite {
+  $createdAt: string;
+  ingredient_id: string;
+  qty_delta: number;
+  type?: string;
+  ref_type?: string | null;
+  shift_id?: string | null;
+  created_by?: string | null;
+  /** On a park: the place whose count found it. On a transfer: the other place. */
+  to_location_id?: string | null;
+}
+
+export interface SuspenseWait {
+  ingredientId: string;
+  /** Where it stands now: below nothing is waiting to be traced. */
+  level: number;
+  /** When what is waiting now started waiting. */
+  since: string;
+  /** Surpluses parked since then. */
+  parks: number;
+  /** The latest of them: who counted, on which shift, at which place. */
+  lastBy?: string;
+  lastShift?: string;
+  lastPlace?: string;
+}
+
+/**
+ * For every item not at nothing, since when it has been waiting and the
+ * counts that put it there. Read from the movements alone, so it agrees with
+ * the History table: a running balance per item, and the moment it last
+ * left nothing.
+ */
+export function suspenseWaits(moves: SuspenseMoveLite[]): SuspenseWait[] {
+  const by = new Map<string, SuspenseMoveLite[]>();
+  for (const m of moves) by.set(m.ingredient_id, [...(by.get(m.ingredient_id) ?? []), m]);
+  const out: SuspenseWait[] = [];
+  for (const [ingredientId, list] of by) {
+    let level = 0;
+    let wait: SuspenseWait | null = null;
+    for (const m of [...list].sort((a, b) => a.$createdAt.localeCompare(b.$createdAt))) {
+      const was = level;
+      level = Number((level + Number(m.qty_delta || 0)).toFixed(4));
+      if (Math.abs(level) < 1e-9) { wait = null; continue; }
+      if (!wait || Math.sign(was) !== Math.sign(level)) {
+        wait = { ingredientId, level, since: m.$createdAt, parks: 0 };
+      }
+      wait.level = level;
+      if (m.ref_type === 'count_surplus') {
+        wait.parks += 1;
+        wait.lastBy = m.created_by || undefined;
+        wait.lastShift = m.shift_id || undefined;
+        wait.lastPlace = m.to_location_id || undefined;
+      }
+    }
+    if (wait) out.push(wait);
+  }
+  return out.sort((a, b) => a.since.localeCompare(b.since));
+}
+
+/** A Suspense item on To do, in words. */
+export function suspenseTodoWords(opts: {
+  name: string; unit: string; level: number; side: string; parks: number; place?: string; shiftCode?: string;
+}): { title: string; detail: string } {
+  const side = opts.side === 'kitchen' ? 'kitchen' : 'bar';
+  if (opts.level > 0) {
+    return {
+      title: `${opts.name}: ${suspenseWords(opts.level, opts.unit)}`,
+      detail: `More was traced than the ${side}'s Suspense held. Send the difference back to where it came from.`,
+    };
+  }
+  const where = opts.place ? `the ${opts.place} count` : `a ${side} count`;
+  const when = opts.shiftCode ? ` on ${opts.shiftCode}` : '';
+  const more = opts.parks > 1 ? ` (and ${opts.parks - 1} earlier count${opts.parks > 2 ? 's' : ''})` : '';
+  return {
+    title: `${opts.name}: ${suspenseWords(opts.level, opts.unit)}`,
+    detail: `Over on ${where}${when}${more}, and left out of what the business owns until traced. `
+      + 'Say where it came from, or keep it as found stock.',
+  };
 }

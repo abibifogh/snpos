@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, Select, Spinner, Textarea, useToast } from '@snpos/ui';
 import {
   loadSuspense, traceSuspense, ensureSuspense, loadParkCandidates, parkChosen, suspenseWords, traceProblem,
-  loadLocations, openIn, purchaseLocation, dateTimeWords, loadStaffNames, nameFrom, canOpen,
+  loadLocations, openIn, purchaseLocation, saleLocation, dateTimeWords, loadStaffNames, nameFrom, canOpen,
 } from '@snpos/core';
-import type { SuspenseItem, ParkCandidate, StockLocation, Module } from '@snpos/core';
+import type { SuspenseItem, ParkCandidate, StockLocation, Module, TraceHow } from '@snpos/core';
 import { useSession, useMoney } from '../session';
 import { humanError } from '../lib';
 
@@ -15,13 +15,29 @@ const plainQty = (n: number): string => {
 };
 
 /**
- * Stock › Suspense: a bar count's surplus, waiting to be traced.
+ * Where a surplus most likely came from: the other end of the side from the
+ * place that counted it. Found on the bar, the store room; found in a store
+ * room, the bar. Somebody choosing can pick any place.
+ */
+export function likelyFrom(places: StockLocation[], module: string, countedAt?: string): string {
+  const mine = openIn(places, module);
+  const counted = mine.find((p) => p.$id === countedAt);
+  const store = purchaseLocation(mine, module);
+  const counter = saleLocation(mine, module);
+  if (counted && counted.kind === 'store') return (counter && counter.$id !== counted.$id ? counter : mine.find((p) => p.$id !== counted.$id))?.$id ?? '';
+  return store?.$id ?? mine.find((p) => p.$id !== countedAt)?.$id ?? '';
+}
+
+/**
+ * Stock › Suspense: every count's surplus, waiting to be traced.
  *
- * The bar's figure is what was counted; what it found over waits here as
- * "to trace" and does not add to what the business owns until somebody says
- * where it came from. Came from the store room moves it from there; kept as
- * found stock adds it, with a reason. Every surplus parked and every trace
- * is in the history below. See suspense.ts.
+ * The counted place's figure is what was counted; what it found over waits
+ * here as "to trace" and does not add to what the business owns until
+ * somebody says where it came from. Came from another place moves it from
+ * there; kept as found stock adds it, with a reason; already counted off
+ * keeps it where a later count of that place took it off already. Every
+ * surplus parked and every trace is in the history below. Each waiting item
+ * is on To do as well. See suspense.ts.
  *
  * A month's surpluses from before Suspense existed can be parked after the
  * fact, from a list that leaves out anything the store room has counted
@@ -36,7 +52,7 @@ export function SuspensePage({ module }: { module: Module }) {
   const [places, setPlaces] = useState<StockLocation[]>([]);
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
-  const [tracing, setTracing] = useState<{ item: SuspenseItem; how: 'store' | 'found' | 'back' } | null>(null);
+  const [tracing, setTracing] = useState<{ item: SuspenseItem; how: TraceHow } | null>(null);
   const [parking, setParking] = useState(false);
   const userId = user?.$id ?? '';
 
@@ -49,12 +65,11 @@ export function SuspensePage({ module }: { module: Module }) {
       setPlaces(p);
     } catch (e) {
       setError(humanError(e));
-      setData({ items: [], moves: [], names: {} });
+      setData({ items: [], moves: [], names: {}, waits: [] });
     }
   };
   useEffect(() => { void load(); loadStaffNames().then(setNames).catch(() => undefined); }, [module]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const stores = useMemo(() => openIn(places, module), [places, module]);
   const toTrace = (data?.items ?? []).filter((i) => i.level < 0);
   const overTraced = (data?.items ?? []).filter((i) => i.level > 0);
   const value = toTrace.reduce((a, i) => a + Math.round(Math.abs(i.level) * i.unitCost), 0);
@@ -64,8 +79,9 @@ export function SuspensePage({ module }: { module: Module }) {
     <div style={{ display: 'grid', gap: '0.8rem' }}>
       <div className="spread" style={{ alignItems: 'center' }}>
         <p className="small dim" style={{ margin: 0, maxWidth: '60ch' }}>
-          A bar count that finds more than expected sets the bar to what was counted and parks the surplus here, so it
-          is not counted twice. Trace each one: it came from the store room, or it is genuinely found stock.
+          A count that finds more than expected, on the {module === 'kitchen' ? 'kitchen' : 'bar'} or in a store room, sets
+          that place to what was counted and parks the surplus here, so it is not counted twice. Trace each one: where it
+          came from, or genuinely found stock. Each one waiting is on To do too.
         </p>
         {mayTrace && module === 'bar' && <Button onClick={() => setParking(true)}>Park an earlier month&rsquo;s surpluses</Button>}
       </div>
@@ -79,7 +95,7 @@ export function SuspensePage({ module }: { module: Module }) {
 
       <Card title="To trace" pad={false}>
         {!data ? <div className="card-pad"><Spinner /></div> : toTrace.length + overTraced.length === 0 ? (
-          <Empty title="Nothing waiting">A surplus on a bar count waits here until somebody traces it.</Empty>
+          <Empty title="Nothing waiting">A surplus on any count waits here until somebody traces it.</Empty>
         ) : (
           <div className="table-wrap">
             <table className="data">
@@ -93,14 +109,10 @@ export function SuspensePage({ module }: { module: Module }) {
                     </td>
                     <td className="num dim">{money(Math.round(Math.abs(i.level) * i.unitCost))}</td>
                     <td className="num">
-                      {mayTrace && i.level < 0 && (
-                        <div className="row row-wrap" style={{ gap: '0.35rem', justifyContent: 'flex-end' }}>
-                          <Button size="sm" variant="primary" onClick={() => setTracing({ item: i, how: 'store' })}>Came from the store room</Button>
-                          <Button size="sm" onClick={() => setTracing({ item: i, how: 'found' })}>Keep as found stock</Button>
-                        </div>
-                      )}
-                      {mayTrace && i.level > 0 && (
-                        <Button size="sm" onClick={() => setTracing({ item: i, how: 'back' })}>Send back to the store room</Button>
+                      {mayTrace && (
+                        <Button size="sm" variant={i.level < 0 ? 'primary' : 'default'} onClick={() => setTracing({ item: i, how: i.level < 0 ? 'store' : 'back' })}>
+                          {i.level < 0 ? 'Trace it' : 'Send it back'}
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -125,7 +137,7 @@ export function SuspensePage({ module }: { module: Module }) {
                     ? (m.qty_delta > 0 ? `Traced: came from ${placeName(m.to_location_id)}` : `Sent back to ${placeName(m.to_location_id)}`)
                     : m.type === 'adjustment' ? (m.note || 'Kept as found stock')
                       : m.ref_type === 'count_surplus_undo' ? 'The count was taken back'
-                        : m.note || 'Surplus on the bar count';
+                        : m.note || 'Surplus on a count';
                   return (
                     <tr key={m.$id}>
                       <td className="small">{dateTimeWords(m.$createdAt)}</td>
@@ -144,22 +156,14 @@ export function SuspensePage({ module }: { module: Module }) {
 
       {tracing && (
         <TraceModal
+          module={module}
           item={tracing.item}
           how={tracing.how}
-          stores={stores}
-          defaultStore={purchaseLocation(stores, module)?.$id ?? ''}
+          places={places}
+          countedAt={data?.waits.find((w) => w.ingredientId === tracing.item.ingredientId)?.lastPlace}
+          userId={userId}
           onClose={() => setTracing(null)}
-          onSave={async (qty, storeId, note) => {
-            await traceSuspense({
-              venueId: 'main', module, ingredientId: tracing.item.ingredientId, name: tracing.item.name, unit: tracing.item.unit,
-              qty, waiting: tracing.item.level, how: tracing.how, storeId, note, userId,
-            });
-            setTracing(null);
-            toast(tracing.how === 'store'
-              ? `Traced: ${plainQty(qty)} ${tracing.item.name} moved from the store room. The total did not change.`
-              : tracing.how === 'found' ? `Kept ${plainQty(qty)} ${tracing.item.name} as found stock.` : 'Sent back to the store room.');
-            await load();
-          }}
+          onDone={async (words) => { setTracing(null); toast(words); await load(); }}
         />
       )}
       {parking && <ParkMonthModal userId={userId} onClose={() => setParking(false)} onDone={async () => { setParking(false); await load(); }} />}
@@ -167,59 +171,108 @@ export function SuspensePage({ module }: { module: Module }) {
   );
 }
 
-function TraceModal({ item, how, stores, defaultStore, onClose, onSave }: {
+const HOW_WORDS: Record<Exclude<TraceHow, 'back'>, { label: string; help: string }> = {
+  store: {
+    label: 'It came from another place',
+    help: 'Recorded as the move nobody wrote down: that place comes down by this much and Suspense clears. What the business owns does not change.',
+  },
+  counted: {
+    label: 'A later count there already took it off',
+    help: 'That place was counted after and came up short by these, so its figure is already right. Suspense clears and the total goes back up to what is really there.',
+  },
+  found: {
+    label: 'Keep it as found stock',
+    help: 'Stock nobody paid for in the system, such as a delivery that was never received in. What the business owns goes up by this much.',
+  },
+};
+
+/**
+ * Trace one item: where it came from, or found stock, or already counted off.
+ * The same window from Stock › Suspense and from To do.
+ */
+export function TraceModal({ module, item, how: start, places, countedAt, userId, onClose, onDone }: {
+  module: string;
   item: SuspenseItem;
-  how: 'store' | 'found' | 'back';
-  stores: StockLocation[];
-  defaultStore: string;
+  how: TraceHow;
+  places: StockLocation[];
+  /** The place whose count found it, to suggest where it came from. */
+  countedAt?: string;
+  userId: string;
   onClose: () => void;
-  onSave: (qty: number, storeId: string, note: string) => Promise<void>;
+  onDone: (words: string) => Promise<void> | void;
 }) {
+  const [how, setHow] = useState<TraceHow>(start);
   const [qtyText, setQtyText] = useState(plainQty(item.level));
-  const [storeId, setStoreId] = useState(defaultStore);
+  const choices = useMemo(() => openIn(places, module), [places, module]);
+  const [storeId, setStoreId] = useState(() => (start === 'back'
+    ? purchaseLocation(choices, module)?.$id ?? '' : likelyFrom(places, module, countedAt)));
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const qty = Number(qtyText);
   const problem = traceProblem({ qty, waiting: item.level, how, storeId, note });
+  const placeName = choices.find((p) => p.$id === storeId)?.name ?? 'that place';
+  const counted = places.find((p) => p.$id === countedAt)?.name;
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await traceSuspense({
+        venueId: 'main', module, ingredientId: item.ingredientId, name: item.name, unit: item.unit,
+        qty, waiting: item.level, how, storeId, storeName: placeName, note, userId,
+      });
+      await onDone(how === 'store'
+        ? `Traced: ${plainQty(qty)} ${item.name} moved from ${placeName}. The total did not change.`
+        : how === 'counted' ? `Traced: ${plainQty(qty)} ${item.name} was already counted off ${placeName}.`
+          : how === 'found' ? `Kept ${plainQty(qty)} ${item.name} as found stock.` : `Sent back to ${placeName}.`);
+    } catch (e) {
+      setError(humanError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <Modal
-      title={how === 'store' ? `${item.name}: came from the store room` : how === 'found' ? `${item.name}: keep as found stock` : `${item.name}: send back`}
+      title={how === 'back' ? `${item.name}: send back` : `Trace ${item.name}`}
       onClose={onClose}
       footer={(
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={!!problem}
-            onClick={async () => {
-              setBusy(true);
-              setError(null);
-              try { await onSave(qty, storeId, note); } catch (e) { setError(humanError(e)); } finally { setBusy(false); }
-            }}
-          >
-            {how === 'found' ? 'Keep it' : 'Move it'}
+          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void save()}>
+            {how === 'found' || how === 'counted' ? 'Record it' : 'Move it'}
           </Button>
         </>
       )}
     >
-      <p className="small dim" style={{ marginTop: 0 }}>
-        {how === 'store'
-          ? 'Recorded as the move nobody wrote down: the store room comes down by this much and Suspense clears. What the business owns does not change.'
-          : how === 'found'
-            ? 'Kept as stock nobody paid for in the system, such as a delivery that was never received in. What the business owns goes up by this much.'
-            : 'More was traced than was found. This puts the difference back on the store room.'}
-      </p>
+      {how === 'back' ? (
+        <p className="small dim" style={{ marginTop: 0 }}>More was traced than was found. This puts the difference back where it came from.</p>
+      ) : (
+        <>
+          <p className="small dim" style={{ marginTop: 0 }}>
+            {suspenseWords(item.level, item.unit)}{counted ? `, found over on the ${counted} count` : ''}. Where did it come from?
+          </p>
+          <div role="radiogroup" style={{ display: 'grid', gap: '0.35rem', marginBottom: '0.6rem' }}>
+            {(Object.keys(HOW_WORDS) as Exclude<TraceHow, 'back'>[]).map((k) => (
+              <label key={k} className="row" style={{ gap: '0.5rem', alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input type="radio" name="how" checked={how === k} onChange={() => setHow(k)} style={{ marginTop: '0.2rem' }} />
+                <span>
+                  <b>{HOW_WORDS[k].label}</b>
+                  {how === k && <span className="small dim" style={{ display: 'block' }}>{HOW_WORDS[k].help}</span>}
+                </span>
+              </label>
+            ))}
+          </div>
+        </>
+      )}
       <div className="grid-2">
         <Field label={`How much (${suspenseWords(item.level, item.unit)})`}>
           <Input inputMode="decimal" value={qtyText} onChange={(e) => setQtyText(e.target.value)} autoFocus />
         </Field>
         {how !== 'found' && (
-          <Field label="Store room">
+          <Field label={how === 'back' ? 'Back to' : how === 'counted' ? 'Counted at' : 'From'}>
             <Select value={storeId} onChange={(e) => setStoreId(e.target.value)}>
               <option value="">Choose…</option>
-              {stores.map((s) => <option key={s.$id} value={s.$id}>{s.name}</option>)}
+              {choices.map((s) => <option key={s.$id} value={s.$id}>{s.name}</option>)}
             </Select>
           </Field>
         )}

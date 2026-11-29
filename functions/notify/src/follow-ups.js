@@ -14,6 +14,8 @@
  *   approval  a count waiting on approval for more than a day: manager
  *   overtime  a shift open past its time limit: manager
  *   hive      final deductions for a month not yet sent to HIVE: admin
+ *   suspense  a count's surplus in Suspense, not traced: manager, due two
+ *             days after it started waiting
  *
  * Each morning, at the hour set on Count differences, everybody with
  * something due or overdue gets one email listing it. Anything two days
@@ -145,6 +147,20 @@ export function wantedFollowUps(facts, { now, timeZone, money, settings = {} }) 
     });
   }
 
+  // A count's surplus waiting in Suspense. Closed by the sweep once traced.
+  for (const w of facts.suspense || []) {
+    if (!w.since || !(Math.abs(Number(w.level) || 0) > 1e-9)) continue;
+    const side = w.module === 'kitchen' ? 'kitchen' : 'bar';
+    out.push({
+      auto_key: `suspense:${w.module}:${w.ingredient_id}`,
+      title: Number(w.level) < 0
+        ? `Trace ${w.name || 'an item'} in the ${side}'s Suspense: where it came from, or keep it as found stock`
+        : `Send back what was traced over on ${w.name || 'an item'} in the ${side}'s Suspense`,
+      ref_kind: 'other', ref_id: w.ingredient_id, ref_label: w.name || '', for_role: 'manager',
+      due_on: addDays(localDay(w.since, timeZone), 2),
+    });
+  }
+
   // Final deductions not yet sent to HIVE: last month's, and this month's from the 25th.
   const thisMonth = today.slice(0, 7);
   const byMonth = new Map();
@@ -165,6 +181,30 @@ export function wantedFollowUps(facts, { now, timeZone, money, settings = {} }) 
     });
   }
   return out;
+}
+
+/**
+ * Every item not at nothing in one side's Suspense, and since when, from its
+ * movements alone: a running balance, and the moment it last left nothing.
+ * Mirrors suspenseWaits in packages/core/src/suspense.ts; a parity test holds
+ * the two together.
+ */
+export function suspenseSince(moves) {
+  const by = new Map();
+  for (const m of moves || []) by.set(m.ingredient_id, [...(by.get(m.ingredient_id) || []), m]);
+  const out = [];
+  for (const [ingredient_id, list] of by) {
+    let level = 0;
+    let since = '';
+    for (const m of [...list].sort((a, b) => String(a.$createdAt).localeCompare(String(b.$createdAt)))) {
+      const was = level;
+      level = Number((level + Number(m.qty_delta || 0)).toFixed(4));
+      if (Math.abs(level) < 1e-9) { since = ''; continue; }
+      if (!since || Math.sign(was) !== Math.sign(level)) since = m.$createdAt;
+    }
+    if (since) out.push({ ingredient_id, level, since });
+  }
+  return out.sort((a, b) => a.since.localeCompare(b.since));
 }
 
 /**
@@ -271,8 +311,20 @@ export async function sweepFollowUps(ctx, { now = new Date().toISOString(), sett
     waitingCounts.push({ key: `shop:${c.$id}`, at: c.counted_at || c.$createdAt, ref_id: c.$id, label: 'the shop stocktake' });
   }
 
+  // Every side's Suspense, from its movements. See suspenseSince.
+  const suspense = [];
+  for (const module of ['bar', 'kitchen']) {
+    const moves = await listAll(ctx, 'stock_movements', [Query.equal('location_id', `suspense_${module}`)]).catch(() => []);
+    for (const w of suspenseSince(moves)) suspense.push({ module, ...w });
+  }
+  const suspenseIds = [...new Set(suspense.map((w) => w.ingredient_id))];
+  const suspenseNames = suspenseIds.length
+    ? await listAll(ctx, 'ingredients', [Query.equal('$id', suspenseIds.slice(0, 100))]).catch(() => [])
+    : [];
+  for (const w of suspense) w.name = suspenseNames.find((i) => i.$id === w.ingredient_id)?.name || '';
+
   const wanted = wantedFollowUps(
-    { charges: [...pending, ...putbacks], decided, shifts, countedEnds, waitingCounts, openShifts, people },
+    { charges: [...pending, ...putbacks], decided, shifts, countedEnds, waitingCounts, openShifts, people, suspense },
     { now, timeZone: tz, money: ctx.money || ((n) => String(n)), settings },
   );
   const want = new Map(wanted.map((w) => [w.auto_key, w]));

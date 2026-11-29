@@ -1,7 +1,7 @@
 import { db, DB_ID, ID, Query, listAll } from './client';
 import { adjustLevel, transferStock } from './stock';
-import { suspenseId, SUSPENSE_NAME, parkCandidates, traceProblem } from './suspense';
-import type { SurplusCheck, ParkCandidate } from './suspense';
+import { suspenseId, SUSPENSE_NAME, PARKS_SURPLUS, parkCandidates, traceProblem, suspenseWaits } from './suspense';
+import type { SurplusCheck, ParkCandidate, TraceHow, SuspenseWait } from './suspense';
 import type { LocationStock } from './locations';
 
 /**
@@ -61,6 +61,9 @@ export interface ParkLine {
   qty: number;
   shiftId?: string;
   unitCost?: number;
+  /** The place whose count found it, kept on the movement so a trace knows where to look. */
+  placeId?: string;
+  placeName?: string;
 }
 
 /**
@@ -95,11 +98,12 @@ export async function parkSurplus(opts: {
         qty_delta: -l.qty,
         unit_cost: cost,
         location_id: sid,
+        to_location_id: l.placeId ?? '',
         ref_type: PARKED,
         ref_id: l.checkId,
         shift_id: l.shiftId ?? '',
         created_by: opts.userId,
-        note: opts.note ?? 'Surplus on the bar count, to trace',
+        note: opts.note ?? `Surplus on the ${l.placeName ?? (opts.module === 'kitchen' ? 'kitchen' : 'bar')} count, to trace`,
       });
       await adjustLevel({ ingredientId: l.ingredientId, locationId: sid, delta: -l.qty });
       parked += 1;
@@ -128,6 +132,7 @@ export async function unparkSurplus(opts: {
         qty_delta: qty,
         unit_cost: m.unit_cost ?? 0,
         location_id: suspenseId(opts.module),
+        to_location_id: m.to_location_id ?? '',
         ref_type: UNPARKED,
         ref_id: id,
         shift_id: m.shift_id ?? '',
@@ -156,6 +161,8 @@ export async function loadSuspense(module: string): Promise<{
   items: SuspenseItem[];
   moves: SuspenseMove[];
   names: Record<string, { name: string; unit: string }>;
+  /** Since when each item has been waiting, and the counts that put it there. */
+  waits: SuspenseWait[];
 }> {
   const sid = suspenseId(module);
   const [levels, moves] = await Promise.all([
@@ -176,18 +183,21 @@ export async function loadSuspense(module: string): Promise<{
         return { ingredientId: l.ingredient_id, name: i?.name || 'An item no longer on the list', unit: i?.unit || '', level: l.qty, unitCost: i?.base_unit_cost ?? 0 };
       })
       .sort((a, b) => a.level - b.level || a.name.localeCompare(b.name)),
+    waits: suspenseWaits(moves),
     moves: moves.sort((a, b) => b.$createdAt.localeCompare(a.$createdAt)),
     names,
   };
 }
 
-/**
- * Trace some of what is waiting.
- *
- *   store  it came from the store room: moved from there into Suspense
- *   found  it is genuinely found stock: kept, with a reason
- *   back   more was traced than was found: moved back to the store room
- */
+/** Every side's Suspense, for To do. A side that cannot be read shows nothing rather than failing the list. */
+export async function loadAllSuspense(): Promise<{ module: string; data: Awaited<ReturnType<typeof loadSuspense>> }[]> {
+  return Promise.all([...PARKS_SURPLUS].map(async (module) => ({
+    module,
+    data: await loadSuspense(module).catch(() => ({ items: [], moves: [], names: {}, waits: [] })),
+  })));
+}
+
+/** Trace some of what is waiting. The four ways are in suspense.ts, at TraceHow. */
 export async function traceSuspense(opts: {
   venueId: string;
   module: string;
@@ -196,16 +206,19 @@ export async function traceSuspense(opts: {
   unit: string;
   qty: number;
   waiting: number;
-  how: 'store' | 'found' | 'back';
+  how: TraceHow;
   storeId?: string;
+  /** The place's name, for the record of a 'counted' trace. */
+  storeName?: string;
   note?: string;
   userId: string;
 }): Promise<void> {
   const problem = traceProblem(opts);
   if (problem) throw new Error(problem);
   const sid = suspenseId(opts.module);
-  if (opts.how === 'found') {
+  if (opts.how === 'found' || opts.how === 'counted') {
     const ing = await db.getDocument(DB_ID, 'ingredients', opts.ingredientId).catch(() => null) as { base_unit_cost?: number } | null;
+    const note = (opts.note ?? '').trim();
     await db.createDocument(DB_ID, 'stock_movements', ID.unique(), {
       venue_id: opts.venueId,
       ingredient_id: opts.ingredientId,
@@ -213,10 +226,13 @@ export async function traceSuspense(opts: {
       qty_delta: opts.qty,
       unit_cost: ing?.base_unit_cost ?? 0,
       location_id: sid,
-      ref_type: 'suspense_found',
-      ref_id: sid,
+      to_location_id: opts.how === 'counted' ? (opts.storeId ?? '') : '',
+      ref_type: opts.how === 'counted' ? 'suspense_counted' : 'suspense_found',
+      ref_id: opts.how === 'counted' && opts.storeId ? opts.storeId : sid,
       created_by: opts.userId,
-      note: `Kept as found stock: ${(opts.note ?? '').trim()}`.slice(0, 300),
+      note: (opts.how === 'counted'
+        ? `Already taken off by a count of ${opts.storeName ?? 'the place it came from'}${note ? `: ${note}` : ''}`
+        : `Kept as found stock: ${note}`).slice(0, 300),
     });
     await adjustLevel({ ingredientId: opts.ingredientId, locationId: sid, delta: opts.qty });
     return;

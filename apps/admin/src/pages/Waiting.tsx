@@ -10,18 +10,20 @@ import {
   loadReview, offWords, countDifferencesHtml, openPrintable,
   openBookingChanges, decideBookingChange, CHANGE_KIND_WORDS,
   pendingGroupBookings, bookingStatusWords, markCleanSeen, canOrderStock, loadStockRequest, orderFromRequest,
-  loadFeatures, featureConfig } from '@snpos/core';
+  loadFeatures, featureConfig, loadLocations, canOpen } from '@snpos/core';
 import type {
   WaitingItem, WaitingKind, WaitingSpend, WaitingTabShift, TabOrder, Review, ReviewLine, BookingChangeDoc, GroupBookingDoc,
+  StockLocation,
 } from '@snpos/core';
 import { useSession, useMoney } from '../session';
 import { ChargeLineModal } from '../components/ChargeLine';
 import { StockAskPanel } from '../components/StockAsk';
 import { DifferencesWaiting } from '../components/CountDifferences';
 import { HubTabs, HubTitle } from '../components/Hub';
+import { TraceModal } from '../components/Suspense';
 
 type Show = WaitingKind | 'all';
-const SHOWS: Show[] = ['all', 'count', 'spend', 'shelf', 'tab', 'order', 'clean', 'stock'];
+const SHOWS: Show[] = ['all', 'count', 'spend', 'shelf', 'tab', 'order', 'clean', 'stock', 'suspense'];
 
 /**
  * Everything waiting for somebody senior, and the buttons to decide it.
@@ -95,6 +97,11 @@ export function WaitingPage() {
 
   /** A stock request opened from "Not now", with the reason box up. */
   const [declineFirst, setDeclineFirst] = useState(false);
+
+  /** A Suspense item being traced, and the places it could have come from. See Suspense.tsx. */
+  const [tracing, setTracing] = useState<WaitingItem | null>(null);
+  const [places, setPlaces] = useState<StockLocation[]>([]);
+  useEffect(() => { loadLocations('main').then(setPlaces).catch(() => undefined); }, []);
 
   const toggle = async (item: WaitingItem) => {
     if (openId === item.id) { setOpenId(null); setReview(null); return; }
@@ -502,11 +509,12 @@ export function WaitingPage() {
                   // A spend is any manager's to decide; a count that moves a shelf is an admin's.
                   // Stock asked for is decided by whoever may order stock: making orders is theirs.
                   const may = item.kind === 'stock' ? canOrderStock(profile, settings)
-                    : item.kind === 'spend' || item.kind === 'order' || item.kind === 'clean' ? true : isAdmin;
+                    : item.kind === 'suspense' ? canOpen('locations', profile, settings)
+                      : item.kind === 'spend' || item.kind === 'order' || item.kind === 'clean' ? true : isAdmin;
                   const open = openId === item.id;
                   // A tab has its own screen already, and there are no lines
                   // behind it to read.
-                  const hasLines = item.kind !== 'tab' && item.kind !== 'clean';
+                  const hasLines = item.kind !== 'tab' && item.kind !== 'clean' && item.kind !== 'suspense';
                   return (
                     <Fragment key={item.id}>
                     <tr>
@@ -558,7 +566,13 @@ export function WaitingPage() {
                       </td>
                       <td className="num">{item.value > 0 ? money(item.value) : '—'}</td>
                       <td className="num" style={{ whiteSpace: 'nowrap' }}>
-                        {decidable ? (
+                        {item.ref.kind === 'suspense' ? (
+                          may ? (
+                            <Button size="sm" variant="primary" onClick={() => setTracing(item)}>
+                              {item.ref.level < 0 ? 'Trace it' : 'Send it back'}
+                            </Button>
+                          ) : <span className="small dim">Whoever sets up places traces this</span>
+                        ) : decidable ? (
                           may ? (
                             <>
                               {/* A cleaning list is a record, not a request: it is seen, not decided. */}
@@ -624,6 +638,22 @@ export function WaitingPage() {
           </div>
         )}
       </Card>
+
+      {tracing && tracing.ref.kind === 'suspense' && (
+        <TraceModal
+          module={tracing.ref.module}
+          item={{
+            ingredientId: tracing.ref.ingredientId, name: tracing.ref.name, unit: tracing.ref.unit,
+            level: tracing.ref.level, unitCost: tracing.ref.unitCost,
+          }}
+          how={tracing.ref.level < 0 ? 'store' : 'back'}
+          places={places}
+          countedAt={tracing.ref.placeId}
+          userId={userId}
+          onClose={() => setTracing(null)}
+          onDone={async (words) => { setTracing(null); toast(words); await load(); }}
+        />
+      )}
 
       {charging && (
         <ChargeLineModal
