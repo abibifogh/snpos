@@ -95,3 +95,9 @@ jobs:
           VITE_APPWRITE_ENDPOINT: ${{ vars.APPWRITE_ENDPOINT }}
           VITE_APPWRITE_PROJECT: ${{ vars.APPWRITE_PROJECT_ID }}
           VITE_DB_ID: ${{ vars.DB_ID || 'snpos' }}
+
+      # The rules each built page tells the browser (scripts from this site
+      # only) are written in at build time, and fail quietly if they go
+      # missing or a page stops keeping to them.
+      - name: Check every built app carries its security rules
+        run: node scripts/check-security-meta.mjs
