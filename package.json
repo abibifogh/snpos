@@ -24,9 +24,10 @@
     "dev:pos": "npm run dev -w @snpos/pos",
     "build": "npm run build -w @snpos/admin && npm run build -w @snpos/menu && npm run build -w @snpos/kitchen && npm run build -w @snpos/pos",
     "check:writes": "node scripts/check-writes.mjs",
+    "check:security": "node scripts/check-security-meta.mjs",
     "test": "node --experimental-strip-types --test \"packages/core/src/__tests__/*.test.ts\"",
     "typecheck:tests": "npx -y tsc --noEmit -p packages/core/tsconfig.test.json",
-    "verify": "npm run typecheck && npm run typecheck:tests && npm run test && npm run test:notify && npm run test:e2e && npm run test:ui && npm run check:writes && npm run build",
+    "verify": "npm run typecheck && npm run typecheck:tests && npm run test && npm run test:notify && npm run test:e2e && npm run test:ui && npm run check:writes && npm run build && npm run check:security",
     "test:e2e": "node scripts/e2e.mjs",
     "test:ui": "node scripts/ui-e2e.mjs",
     "test:notify": "node --experimental-test-module-mocks --test functions/notify/e2e.test.mjs functions/notify/insight-approvals.test.mjs functions/notify/insight-floats.test.mjs functions/notify/insight-team.test.mjs functions/notify/count-charges.test.mjs functions/notify/follow-ups.test.mjs"

@@ -69,6 +69,18 @@ Set up once (doc 16) and every push builds and publishes all four apps to
 GitHub Pages; schema changes apply to Appwrite from the Actions tab. No local
 commands, no downloads.
 
+## What the browser is told
+
+GitHub Pages cannot be given security headers, so each built page says the
+rules itself, in a `<meta>` tag written at build time
+(`scripts/vite-security-meta.mjs`): scripts come from this site's own files
+and nowhere else, and data goes to this site and the database the app was
+built for. A new outside script, stylesheet or service has to be added there
+on purpose, or the browser will refuse it. `npm run check:security` (after a
+build, and in CI) checks every app carries the rules and keeps to them. Tick
+**Enforce HTTPS** in the repository's Pages settings: that part cannot be said
+from a page.
+
 ## Running the apps locally
 
 ```bash
