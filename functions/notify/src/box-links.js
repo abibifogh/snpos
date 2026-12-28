@@ -11,20 +11,21 @@
  * whose SHA-256 is kept on the box (link_hash). Every request names the code
  * in its body; the box is found by its hash, and a box that is switched off,
  * or whose link was replaced, answers that the link no longer works. Nothing
- * is read or written before that. A short code can be guessed, which is why a
- * report only ever waits for a manager.
+ * is read or written before that.
  *
- * NOTHING MOVES HERE. A report is written to box_reports, waiting. A manager
- * checks it on To do and records it through the ordinary spend form, which
- * puts the items on the shelf, takes the money out of the box and writes the
- * books, the one way every spend does. Or refuses it, with a reason the
- * holder sees here. The rules for a report are the same as the page's, in
- * packages/core/src/box-links.ts; a parity test holds the two together.
+ * RECORDED AT ONCE, no manager's approval. A report is kept in box_reports and
+ * recorded straight away the way the till's spend form records a spend: the
+ * spend, approved and paid out of the box; the box's movement; each stocked
+ * item onto the side's store room at the average cost; and the books, which
+ * the spend's own event writes. If recording cannot begin, the report waits
+ * on To do for a manager instead. The rules for a report are the same as the
+ * page's, in packages/core/src/box-links.ts; a parity test holds the two
+ * together.
  *
  * See docs/25-petty-cash-links.md.
  */
 import { createHash } from 'node:crypto';
-import { storeReceipt, defaultMakeFile } from './insight-floats.js';
+import { storeReceipt, defaultMakeFile, droppingWriter } from './insight-floats.js';
 
 const PATHS = new Set(['/box/open', '/box/report']);
 const MODULES = ['kitchen', 'bar', 'craft'];
@@ -185,11 +186,11 @@ export async function keepReport(ctx, body, { now = new Date(), storage, makeFil
   const total = lines.reduce((s, l) => s + l.total, 0);
 
   // Pressed twice: the same box, vendor and total in the last two minutes is the same report.
-  const recent = await listAll(ctx, 'box_reports', [Query.equal('float_id', box.$id), Query.equal('status', 'waiting')]).catch(() => []);
+  const recent = await listAll(ctx, 'box_reports', [Query.equal('float_id', box.$id)]).catch(() => []);
   const twice = recent.find((r) => r.total === total
     && (supplier ? r.supplier_id === supplier.$id : !r.supplier_id && r.payee === clip(body?.payee, 120))
     && now.getTime() - new Date(r.$createdAt).getTime() < 120_000);
-  if (twice) return { report: twice, again: true };
+  if (twice) return { report: twice, again: true, recorded: twice.status === 'recorded' };
 
   const receiptFileId = await storeReceipt({
     storage, makeFile, settings, receipt: body?.receipt, key: `box-${box.$id}-${now.getTime()}`, log,
@@ -210,7 +211,157 @@ export async function keepReport(ctx, body, { now = new Date(), storage, makeFil
     receipt_file_id: receiptFileId || '',
     reported_by: clip(body?.reportedBy, 120),
   });
-  return { report, again: false };
+
+  /*
+    RECORDED AT ONCE, from the box: no manager's approval. The report is kept
+    first, so that if recording cannot even begin it still waits on To do for
+    a manager, and nothing the holder sent is lost. Once the spend itself is
+    written the report is recorded, whatever happens to the stock after it:
+    marking it waiting then would invite recording it twice.
+  */
+  let expenseId = '';
+  let stockFailures = 0;
+  try {
+    ({ expenseId, stockFailures } = await recordReport(ctx, {
+      box, report, lines, items, supplier, settings, module, now, log,
+    }));
+  } catch (e) {
+    log?.(`Petty cash report ${report.$id} kept for a manager: it could not be recorded (${e.message}).`);
+    return { report, again: false, recorded: false };
+  }
+  const decided = {
+    status: 'recorded', decided_by: ACTOR, decided_at: now.toISOString(), expense_id: expenseId,
+    decided_note: stockFailures ? `${stockFailures} item${stockFailures === 1 ? '' : 's'} could not be put on the shelf: check them on Stock.` : '',
+  };
+  await ctx.db.updateDocument(ctx.DB_ID, 'box_reports', report.$id, decided).catch(() => undefined);
+  return { report: { ...report, ...decided }, again: false, recorded: true };
+}
+
+/** Who the server writes a box link's spend as. */
+const ACTOR = 'box_link';
+
+/** How a line bought in its pack counts on the shelf. Mirrors buyOptions in core/packs.ts. */
+const perFor = (item, buyKey) => (buyKey === 'pack' && Number(item?.pack_size) > 1 ? Number(item.pack_size) : 1);
+
+/** Where a delivery lands for a side: its store room, else its first place. Mirrors purchaseLocation in core. */
+export function purchasePlace(places, side) {
+  const mine = places.filter((l) => l.active !== false && (l.module || 'kitchen') === side && l.kind !== 'suspense');
+  return mine.find((l) => l.kind === 'store') || mine[0] || null;
+}
+
+/** The shelf's cost after a delivery: the average of what was paid. Mirrors weightedUnitCost in core. */
+export function weightedCost({ onHand, currentCost, boughtQty, boughtCost }) {
+  const bought = Math.max(0, boughtQty);
+  const price = Math.max(0, Math.round(boughtCost));
+  if (bought === 0 || price === 0) return Math.max(0, Math.round(currentCost));
+  const held = Math.max(0, onHand);
+  const current = Math.max(0, Math.round(currentCost));
+  if (held === 0 || current === 0) return price;
+  return Math.round((held * current + bought * price) / (held + bought));
+}
+
+/**
+ * Write the spend the way the till's spend form does (packages/ui/src/till.tsx):
+ * its items first, under the spend's id, so the books written from the spend
+ * see them; then the spend, approved, out of the box; the box's movement; and
+ * each stocked item onto the side's store room at the average cost.
+ */
+export async function recordReport(ctx, { box, report, lines, items, supplier, settings, module, now, log }) {
+  const { db, DB_ID, Query } = ctx;
+  const methods = await listAll(ctx, 'payment_methods').catch(() => []);
+  const usable = methods.filter((m) => m.enabled !== false);
+  const method = usable.find((m) => m.kind === 'cash') || usable[0];
+  if (!method) throw new Error('no payment method to file it under');
+
+  const stocked = lines.filter((l) => l.ingredient_id);
+  const firstItem = items.find((i) => i.$id === stocked[0]?.ingredient_id);
+  const categoryKey = firstItem?.expense_category_key || (stocked.length ? 'supplies' : 'other');
+  const legacy = ['supplies', 'transport', 'utilities', 'repairs', 'staff_advance', 'petty_cash', 'other'];
+  const payee = supplier ? supplier.name : report.payee;
+  const others = lines.filter((l) => !l.ingredient_id).map((l) => `${l.qty} × ${l.name}`);
+  const note = [
+    `Reported by ${report.reported_by || 'the holder'} from the ${box.name} link${report.bought_on ? `, bought ${report.bought_on}` : ''}`,
+    others.join('; '),
+    report.note || '',
+  ].filter(Boolean).join(' · ').slice(0, 500);
+  const write = droppingWriter(db, DB_ID);
+  const expenseId = ctx.newId();
+
+  const shelved = [];
+  for (const l of stocked) {
+    const item = items.find((i) => i.$id === l.ingredient_id);
+    const per = perFor(item, l.buy_key);
+    const qty = Number((l.qty * per).toFixed(4));
+    const unitCost = Math.round(Math.round(l.total / l.qty) / per);
+    const stockedLine = item?.counted_at_close !== false;
+    await db.createDocument(DB_ID, 'expense_items', ctx.newId(), {
+      expense_id: expenseId, ingredient_id: l.ingredient_id, name_snapshot: l.name,
+      qty, unit_cost: unitCost, line_total: l.total, stocked: stockedLine,
+    }).catch((e) => log?.(`Box link: an item line was not kept (${e.message}).`));
+    if (stockedLine) shelved.push({ item, qty, unitCost });
+  }
+
+  await write('shift_expenses', null, {
+    venue_id: VENUE,
+    shift_id: '',
+    module,
+    category: legacy.includes(categoryKey) ? categoryKey : 'other',
+    category_key: categoryKey,
+    paid_to_kind: supplier ? 'supplier' : 'other',
+    supplier_id: supplier?.$id || '',
+    paid_to_staff_id: '',
+    payee,
+    amount: report.total,
+    paid_from_method_id: method.$id,
+    note,
+    from_takings: false,
+    pay_later: false,
+    due_on: '',
+    kind: stocked.length && shelved.length ? 'stock' : 'overhead',
+    source: 'box',
+    imprest_float_id: box.$id,
+    receipt_file_id: report.receipt_file_id || '',
+    created_by: ACTOR,
+    approval_status: 'approved',
+    approved_by: ACTOR,
+  }, expenseId);
+
+  await db.createDocument(DB_ID, 'imprest_movements', ctx.newId(), {
+    venue_id: VENUE, float_id: box.$id, amount: -Math.abs(report.total), kind: 'spend',
+    ref_type: 'expense', ref_id: expenseId, entry_id: '', note, created_by: ACTOR, occurred_at: now.toISOString(),
+  }).catch((e) => log?.(`Box link: the box movement for ${expenseId} was not kept (${e.message}).`));
+
+  let stockFailures = 0;
+  const places = shelved.length ? await listAll(ctx, 'stock_locations', [Query.equal('venue_id', VENUE)]).catch(() => []) : [];
+  const where = purchasePlace(places, module);
+  for (const { item, qty, unitCost } of shelved) {
+    try {
+      await db.createDocument(DB_ID, 'stock_movements', ctx.newId(), {
+        venue_id: VENUE, ingredient_id: item.$id, type: 'purchase', qty_delta: qty, unit_cost: unitCost,
+        location_id: where?.$id || '', ref_type: 'expense', ref_id: expenseId, shift_id: '', created_by: ACTOR,
+        note: `Bought from ${payee}`,
+      });
+      const costing = unitCost > 0
+        ? { base_unit_cost: weightedCost({ onHand: item.current_qty || 0, currentCost: item.base_unit_cost || 0, boughtQty: qty, boughtCost: unitCost }), last_unit_cost: unitCost }
+        : {};
+      if (where) {
+        // The level moves and the total follows from the places. Mirrors adjustLevel in core.
+        const levels = await listAll(ctx, 'stock_levels', [Query.equal('ingredient_id', item.$id)]);
+        const here = levels.find((r) => r.location_id === where.$id);
+        const next = Number(((here?.qty || 0) + qty).toFixed(4));
+        if (here) await db.updateDocument(DB_ID, 'stock_levels', here.$id, { qty: next });
+        else await db.createDocument(DB_ID, 'stock_levels', ctx.newId(), { ingredient_id: item.$id, location_id: where.$id, qty: next });
+        const total = levels.filter((r) => r.location_id !== where.$id).reduce((s, r) => s + (Number(r.qty) || 0), 0) + next;
+        await write('ingredients', item.$id, { current_qty: Number(total.toFixed(4)), ...costing });
+      } else {
+        await write('ingredients', item.$id, { current_qty: Number(((item.current_qty || 0) + qty).toFixed(4)), ...costing });
+      }
+    } catch (e) {
+      stockFailures += 1;
+      log?.(`Box link: ${item.name} could not be put on the shelf (${e.message}).`);
+    }
+  }
+  return { expenseId, stockFailures };
 }
 
 /**
@@ -232,9 +383,9 @@ export async function handleBoxLinks({ req, res, db, DB_ID, Query, storage, newI
   const ctx = { db, DB_ID, Query, newId };
   try {
     if (path === '/box/open') return send({ ok: true, ...(await openBox(ctx, body.token)) });
-    const { report, again } = await keepReport(ctx, body, { storage, makeFile, log });
-    if (!again) log?.(`Petty cash report ${report.$id} from a box link.`);
-    return send({ ok: true, id: report.$id, total: report.total, ...(again ? { already: true } : {}) });
+    const { report, again, recorded } = await keepReport(ctx, body, { storage, makeFile, log });
+    if (!again) log?.(`Petty cash spend ${report.$id} from a box link${recorded ? ', recorded' : ', kept for a manager'}.`);
+    return send({ ok: true, id: report.$id, total: report.total, recorded: !!recorded, ...(again ? { already: true } : {}) });
   } catch (e) {
     if (!e.status) error?.(`Box link: ${e.message}`);
     return send({ ok: false, error: e.status ? e.message : 'That did not go through. Try again in a moment.' }, e.status || 500);

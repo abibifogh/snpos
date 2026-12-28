@@ -5,10 +5,11 @@
  * Each box can have one link. Whoever holds the box opens it on their phone,
  * with no login, and says what they bought: the vendor, then each item with
  * how many and what one cost, the totals adding themselves up. A receipt photo
- * if they have one. Nothing moves yet: the report waits on To do, a manager
- * checks it and records it through the ordinary spend form, which puts the
- * items on the shelf, takes the money out of the box and writes the books,
- * exactly as a spend typed at the till does.
+ * if they have one. Sending records it at once, with no manager's approval:
+ * the server writes the spend out of the box, the box's movement and the
+ * stock, the way the till's spend form does, and the books follow from the
+ * spend. A report that cannot be recorded waits on To do, where a manager
+ * records it through the ordinary spend form.
  *
  * The link ends in a short code, suggested as the first four letters of the
  * box's name and two numbers (barp42) and editable before it is saved. The

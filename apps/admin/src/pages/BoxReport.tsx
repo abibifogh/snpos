@@ -17,7 +17,9 @@ import type { ReportDraftLine, BoxReportStatus } from '@snpos/core';
  * Itemised like the till's spend form: the vendor first (required), then each
  * item from the side's stock list with how many and what one cost, the line
  * totals and the total working themselves out. A receipt photo if there is
- * one; it is not required. A manager records it on To do.
+ * one; it is not required. Sending records it at once, out of the box: the
+ * server writes the spend, the box's movement and the stock, with no
+ * manager's approval. If it cannot, the report waits on To do.
  */
 
 interface Opened {
@@ -86,7 +88,7 @@ export function BoxReportPage({ token }: { token: string }) {
   const [receipt, setReceipt] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sent, setSent] = useState<number | null>(null);
+  const [sent, setSent] = useState<{ total: number; recorded: boolean } | null>(null);
 
   const load = async () => {
     setLoadError(null);
@@ -129,7 +131,7 @@ export function BoxReportPage({ token }: { token: string }) {
     try {
       try { localStorage.setItem(nameKey, reportedBy.trim()); } catch { /* a convenience only */ }
       const photo = receipt ? await receiptData(receipt).catch(() => null) : null;
-      const out = await call<{ total: number }>('/box/report', {
+      const out = await call<{ total: number; recorded?: boolean }>('/box/report', {
         token,
         reportedBy: reportedBy.trim(),
         module: side,
@@ -140,7 +142,7 @@ export function BoxReportPage({ token }: { token: string }) {
         note: note.trim(),
         ...(photo ? { receipt: photo } : {}),
       });
-      setSent(out.total);
+      setSent({ total: out.total, recorded: out.recorded !== false });
       setVendor(''); setPayee(''); setLines([blankLine()]); setNote(''); setReceipt(null); setBoughtOn(today());
       await load();
     } catch (e) {
@@ -172,7 +174,9 @@ export function BoxReportPage({ token }: { token: string }) {
 
       {sent !== null && (
         <Notice tone="ok">
-          Sent: {money(sent)}. A manager will check it and record it. You can see where it has got to below.
+          {sent.recorded
+            ? `Recorded: ${money(sent.total)} came out of the box, and what you bought is in stock.`
+            : `Sent: ${money(sent.total)}. It could not be recorded just now, so a manager will record it. You can see where it has got to below.`}
         </Notice>
       )}
 
