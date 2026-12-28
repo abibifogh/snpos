@@ -21,6 +21,7 @@ import { handleInsightApprovals } from './insight-approvals.js';
 import { handleInsightFloats } from './insight-floats.js';
 import { handleInsightTeam } from './insight-team.js';
 import { handleHive } from './hive.js';
+import { handleBoxLinks } from './box-links.js';
 import { raiseCountCharge, applyReply, sweepCountCharges, settlePutbacks, countChargesConfig } from './count-charges.js';
 import { sweepFollowUps } from './follow-ups.js';
 import {
@@ -1049,6 +1050,15 @@ export default async ({ req, res, log, error }) => {
   if (hive) return hive;
 
   /**
+   * A petty cash box's link: the holder reports a spend from their phone,
+   * with no login. The link's token is checked against the box before
+   * anything is read, and a report only waits for a manager: nothing moves
+   * until they record it. See box-links.js.
+   */
+  const boxed = await handleBoxLinks({ req, res, db, DB_ID, Query, storage: new Storage(client), newId: () => ID.unique(), log, error });
+  if (boxed) return boxed;
+
+  /**
    * What kind of invocation this is, according to Appwrite rather than
    * according to a guess.
    *
@@ -1073,7 +1083,7 @@ export default async ({ req, res, log, error }) => {
    * has to answer to `any`. So the case is now closed rather than assumed: two
    * paths are for the outside world, both have already answered, and anything
    * else arriving over HTTP gets a 404 before a database is read or an email
-   * is composed.
+   * is composed. (A box's link is a third, also answered above.)
    */
   if (trigger === 'http') {
     return res.json({ ok: false, error: 'Nothing to do.' }, 404);

@@ -14,7 +14,7 @@
  */
 
 /** What kind of thing is waiting. The filter chips are these, plus "all". */
-export type WaitingKind = 'count' | 'spend' | 'shelf' | 'tab' | 'order' | 'clean' | 'stock' | 'suspense';
+export type WaitingKind = 'count' | 'spend' | 'shelf' | 'tab' | 'order' | 'clean' | 'stock' | 'suspense' | 'box_report';
 
 export const WAITING_KIND_WORDS: Record<WaitingKind, string> = {
   count: 'Counts',
@@ -25,6 +25,7 @@ export const WAITING_KIND_WORDS: Record<WaitingKind, string> = {
   clean: 'Cleaning',
   stock: 'Stock asked for',
   suspense: 'Suspense to trace',
+  box_report: 'Petty cash reported',
 };
 
 /** How the page finds the thing again when a button on the row is pressed. */
@@ -41,7 +42,9 @@ export type WaitingRef =
   | {
     kind: 'suspense'; module: string; ingredientId: string; name: string; unit: string;
     level: number; unitCost: number; placeId?: string;
-  };
+  }
+  /** A spend a box holder reported from the box's link. See box-links.ts. */
+  | { kind: 'box_report'; reportId: string; boxId: string; module: string };
 
 export interface WaitingItem {
   /** Unique across kinds, so a list of mixed rows can key on it. */
@@ -290,7 +293,7 @@ export function waitingList(input: WaitingInput): WaitingItem[] {
 
 /** How many of each kind, for the chips. */
 export function waitingCounts(items: WaitingItem[]): Record<WaitingKind, number> {
-  const counts: Record<WaitingKind, number> = { count: 0, spend: 0, shelf: 0, tab: 0, order: 0, clean: 0, stock: 0, suspense: 0 };
+  const counts: Record<WaitingKind, number> = { count: 0, spend: 0, shelf: 0, tab: 0, order: 0, clean: 0, stock: 0, suspense: 0, box_report: 0 };
   for (const i of items) counts[i.kind] += 1;
   return counts;
 }

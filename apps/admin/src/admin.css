@@ -329,3 +329,11 @@ tr.clickable:hover td { background: var(--surface-2); }
   .follow-row .acts, .diff-row .tags { justify-content: flex-start; }
 }
 .readonly-bar { margin: 0 0 1rem; }
+
+/* A petty cash box's link, on a phone. See pages/BoxReport.tsx. */
+.box-link { max-width: 40rem; margin: 0 auto; padding: 1rem; display: grid; gap: 0.8rem; box-sizing: border-box; width: 100%; min-width: 0; }
+.box-link > * { min-width: 0; }
+.box-link-line { border: 1px solid var(--border); border-radius: 10px; padding: 0.6rem; }
+.box-link-line .row > select { flex: 1; min-width: 0; }
+.box-link-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 0.5rem; margin-top: 0.4rem; align-items: end; }
+.box-link-sum { display: grid; gap: 0.1rem; padding-bottom: 0.45rem; text-align: right; }

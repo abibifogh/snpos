@@ -21,6 +21,7 @@ import type {
   MovementDetail,
 } from '@snpos/core';
 import { useSession, useMoney } from '../session';
+import { BoxLinkPanel } from '../components/BoxLink';
 
 /**
  * Petty cash, run properly.
@@ -493,6 +494,20 @@ export function ImprestPage() {
             {mayFund && <Button onClick={() => startDoing('top_up')}>Top up</Button>}
             {mayFund && <Button onClick={() => startDoing('return')}>Take money out</Button>}
           </div>
+
+          {mayFund && (
+            <BoxLinkPanel
+              box={openBox}
+              userId={userId}
+              names={(id) => nameOf(id) || ''}
+              money={money}
+              onChanged={async () => {
+                const fresh = (await loadFloats('main')).find((b) => b.$id === openBox.$id);
+                if (fresh) setOpenBox(fresh);
+                void load();
+              }}
+            />
+          )}
 
           {error && doing === null && <Notice>{error}</Notice>}
 

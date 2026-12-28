@@ -220,11 +220,11 @@ const answer = (o, appUrl) => ({
  * managers and admins only. Null when there is none, it is too big, or it
  * could not be stored: a missing photo must never cost the order.
  */
-async function storeReceipt({ storage, makeFile, settings, receipt, key, log }) {
+export async function storeReceipt({ storage, makeFile, settings, receipt, key, log }) {
   if (!storage || !receipt || typeof receipt.data !== 'string' || !receipt.data) return null;
   const ext = RECEIPT_TYPES[String(receipt.mime || '').toLowerCase()];
-  if (!ext) { log?.(`Float order ${key}: receipt type ${receipt.mime} is not one the bucket takes.`); return null; }
-  if (receipt.data.length > MAX_RECEIPT_CHARS) { log?.(`Float order ${key}: receipt too big to keep.`); return null; }
+  if (!ext) { log?.(`Receipt for ${key}: type ${receipt.mime} is not one the bucket takes.`); return null; }
+  if (receipt.data.length > MAX_RECEIPT_CHARS) { log?.(`Receipt for ${key}: too big to keep.`); return null; }
   try {
     const bucket = settings?.storage_mode === 'single' && settings.shared_bucket_id ? settings.shared_bucket_id : 'receipts';
     const name = `${normalName(key).replace(/ /g, '-') || 'float'}.${ext}`;
@@ -232,7 +232,7 @@ async function storeReceipt({ storage, makeFile, settings, receipt, key, log }) 
     const made = await storage.createFile(bucket, 'unique()', file, ['read("team:managers")', 'read("team:admins")']);
     return made?.$id || null;
   } catch (e) {
-    log?.(`Float order ${key}: the receipt could not be stored (${e.message}).`);
+    log?.(`Receipt for ${key}: could not be stored (${e.message}).`);
     return null;
   }
 }
@@ -362,7 +362,7 @@ export async function cancelFloatOrder({ db, DB_ID, body }) {
 }
 
 /** The receipt as a file Appwrite will take, from node-appwrite. Loaded only when there is one. */
-const defaultMakeFile = async (buffer, name) => {
+export const defaultMakeFile = async (buffer, name) => {
   const { InputFile } = await import('node-appwrite/file');
   return InputFile.fromBuffer(buffer, name);
 };

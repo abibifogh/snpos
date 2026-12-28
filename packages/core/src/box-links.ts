@@ -1,0 +1,207 @@
+/**
+ * Reporting a petty cash spend from a link, the way a float holder does in
+ * Insight.
+ *
+ * Each box can have one link. Whoever holds the box opens it on their phone,
+ * with no login, and says what they bought: the vendor, then each item with
+ * how many and what one cost, the totals adding themselves up. A receipt photo
+ * if they have one. Nothing moves yet: the report waits on To do, a manager
+ * checks it and records it through the ordinary spend form, which puts the
+ * items on the shelf, takes the money out of the box and writes the books,
+ * exactly as a spend typed at the till does.
+ *
+ * The link is a long random token. Only its SHA-256 is kept on the box, so
+ * the link is shown once, to the admin who makes it, and a new one replaces
+ * the old. The server (functions/notify/src/box-links.js) finds the box by
+ * that hash and checks every report against the same rules as below; a
+ * parity test holds the two together.
+ *
+ * Pure. Imports nothing at runtime.
+ */
+
+/** The page a link opens, in the admin app. */
+export const BOX_LINK_ROUTE = '/box/';
+
+/** The link for a token, from the admin app's own address. */
+export function boxLinkUrl(appUrl: string, token: string): string {
+  const base = appUrl.replace(/#.*$/, '').replace(/\/+$/, '');
+  return `${base}/#${BOX_LINK_ROUTE}${token}`;
+}
+
+/** The token in an address the admin app was opened on, or null. */
+export function tokenFromPath(path: string): string | null {
+  return path.startsWith(BOX_LINK_ROUTE) ? path.slice(BOX_LINK_ROUTE.length).split(/[/?]/)[0] || null : null;
+}
+
+/** At most this many lines on one report. */
+export const REPORT_MAX_LINES = 40;
+
+/** One line as the holder typed it. Text, so a half-typed "0." is not nought. */
+export interface ReportDraftLine {
+  /** A stock item, or blank for something that is not on the stock list. */
+  ingredientId: string;
+  /** What it was, for a line with no stock item. */
+  name?: string;
+  qtyText: string;
+  unitPriceText: string;
+  /** Counted in the item's pack (a crate of 24) or in single units. */
+  buyKey?: 'pack' | 'unit';
+}
+
+/** A line as it is sent and kept. Money in minor units. */
+export interface BoxReportLine {
+  ingredient_id: string;
+  name: string;
+  unit: string;
+  buy_key: 'pack' | 'unit';
+  qty: number;
+  unit_price: number;
+  total: number;
+}
+
+/** What a line comes to: how many, times what one cost, to the nearest minor unit. */
+export const reportLineTotal = (qty: number, unitPrice: number): number =>
+  Number.isFinite(qty) && Number.isFinite(unitPrice) ? Math.round(qty * unitPrice) : 0;
+
+/** Money typed as text, in minor units, or null. "12.5" is 1250 with two decimals. */
+export function moneyFromText(text: string, decimals = 2): number | null {
+  const t = String(text ?? '').replace(/,/g, '').trim();
+  if (!/^\d+(\.\d*)?$|^\.\d+$/.test(t)) return null;
+  return Math.round(Number(t) * 10 ** decimals);
+}
+
+/** A quantity typed as text, or null. */
+export function qtyFromText(text: string): number | null {
+  const t = String(text ?? '').replace(/,/g, '').trim();
+  if (!/^\d+(\.\d*)?$|^\.\d+$/.test(t)) return null;
+  return Number(t);
+}
+
+/** The lines worth sending: anything with an item or a name and a quantity. */
+export function reportLines(
+  draft: ReportDraftLine[],
+  items: { $id: string; name: string; unit?: string }[],
+  decimals = 2,
+): BoxReportLine[] {
+  return draft
+    .filter((l) => (l.ingredientId || (l.name ?? '').trim()) && (qtyFromText(l.qtyText) ?? 0) > 0)
+    .map((l) => {
+      const item = items.find((i) => i.$id === l.ingredientId);
+      const qty = qtyFromText(l.qtyText) ?? 0;
+      const unitPrice = moneyFromText(l.unitPriceText, decimals) ?? 0;
+      return {
+        ingredient_id: item ? item.$id : '',
+        name: item ? item.name : (l.name ?? '').trim().slice(0, 120),
+        unit: item?.unit ?? '',
+        buy_key: l.buyKey === 'pack' ? 'pack' : 'unit',
+        qty,
+        unit_price: unitPrice,
+        total: reportLineTotal(qty, unitPrice),
+      };
+    });
+}
+
+export const reportTotal = (lines: Pick<BoxReportLine, 'total'>[]): number =>
+  lines.reduce((s, l) => s + (Number(l.total) || 0), 0);
+
+export interface ReportInput {
+  reportedBy?: string;
+  boughtOn?: string;
+  supplierId?: string;
+  payee?: string;
+  lines: BoxReportLine[];
+}
+
+/**
+ * Why a report cannot be sent, or null. The vendor is required; the receipt
+ * is not.
+ */
+export function reportProblem(r: ReportInput, today: string): string | null {
+  if ((r.reportedBy ?? '').trim().length < 2) return 'Say who you are.';
+  if (!r.supplierId && (r.payee ?? '').trim().length < 2) return 'Choose the vendor.';
+  if (r.boughtOn && (!/^\d{4}-\d{2}-\d{2}$/.test(r.boughtOn) || r.boughtOn > today)) return 'The day it was bought cannot be in the future.';
+  if (r.lines.length === 0) return 'Add what you bought.';
+  if (r.lines.length > REPORT_MAX_LINES) return `At most ${REPORT_MAX_LINES} items on one report.`;
+  for (const l of r.lines) {
+    if (!l.ingredient_id && l.name.trim().length < 2) return 'Say what each item is.';
+    if (!(l.qty > 0) || l.qty > 100000) return `Check how many ${l.name || 'of an item'}.`;
+    if (!Number.isInteger(l.unit_price) || l.unit_price <= 0) return `Say what one ${l.name || 'item'} cost.`;
+  }
+  /*
+    Stock and not-stock on one report would be one spend that is partly items
+    and partly a sum nobody itemised, which the spend form does not keep (the
+    lines win, and the rest would be lost). So a taxi goes on its own report.
+  */
+  const stocked = r.lines.filter((l) => l.ingredient_id).length;
+  if (stocked > 0 && stocked < r.lines.length) return 'Send things that are not on the stock list on a report of their own.';
+  if (new Set(r.lines.filter((l) => l.ingredient_id).map((l) => l.ingredient_id)).size < stocked) return 'Each item once: put the quantities together.';
+  if (reportTotal(r.lines) <= 0) return 'The total must be more than nothing.';
+  return null;
+}
+
+export type BoxReportStatus = 'waiting' | 'recorded' | 'refused';
+
+export const REPORT_STATUS_WORDS: Record<BoxReportStatus, string> = {
+  waiting: 'Waiting for a manager',
+  recorded: 'Recorded',
+  refused: 'Refused',
+};
+
+/** A kept report's lines, safely. */
+export function readReportLines(json?: string | null): BoxReportLine[] {
+  try {
+    const v = JSON.parse(json || '[]');
+    return Array.isArray(v) ? v.filter((l) => l && typeof l === 'object') : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * How the spend form fills in from a report: one line per stock item, or,
+ * for a report of things not on the stock list, the amount and what they were.
+ */
+export function spendFillFromReport(lines: BoxReportLine[], decimals = 2): {
+  lines: { ingredientId: string; qtyText: string; totalText: string; buyKey?: 'pack' | 'unit' }[];
+  /** The amount, for a report with no stock items. Blank otherwise: the lines add up. */
+  amountText: string;
+  /** Lines that are not stock, said in the spend's note. */
+  others: string[];
+} {
+  const toText = (minor: number) => (minor / 10 ** decimals).toFixed(decimals);
+  const stock = lines.filter((l) => l.ingredient_id);
+  const others = lines.filter((l) => !l.ingredient_id);
+  return {
+    lines: stock.map((l) => ({
+      ingredientId: l.ingredient_id,
+      qtyText: String(l.qty),
+      totalText: toText(l.total),
+      buyKey: l.buy_key,
+    })),
+    amountText: stock.length ? '' : toText(reportTotal(others)),
+    others: others.map((l) => `${l.qty} × ${l.name} at ${toText(l.unit_price)}`),
+  };
+}
+
+/** The spend's note for a recorded report: who reported it, when, and anything not itemised. */
+export function reportSpendNote(r: { reportedBy?: string; boxName?: string; boughtOn?: string; note?: string; others?: string[] }): string {
+  return [
+    `Reported by ${r.reportedBy || 'the holder'} from the ${r.boxName || 'petty cash'} link${r.boughtOn ? `, bought ${r.boughtOn}` : ''}`,
+    r.others?.length ? r.others.join('; ') : '',
+    (r.note ?? '').trim(),
+  ].filter(Boolean).join(' · ').slice(0, 500);
+}
+
+/** A waiting report on To do, in words. */
+export function boxReportWords(r: {
+  boxName?: string; vendor?: string; reportedBy?: string; boughtOn?: string; lines: BoxReportLine[]; hasReceipt: boolean;
+}): { title: string; detail: string } {
+  const n = r.lines.length;
+  const what = n === 0 ? 'a spend' : n === 1 ? r.lines[0].name : `${n} items`;
+  return {
+    title: `${r.boxName || 'Petty cash'}: ${what}${r.vendor ? ` from ${r.vendor}` : ''}`,
+    detail: `Reported by ${r.reportedBy || 'the holder'} from the box's link${r.boughtOn ? `, bought ${r.boughtOn}` : ''}`
+      + `${r.hasReceipt ? ', with a receipt' : ', no receipt'}. `
+      + 'Check it and record it: the items go on the shelf and the money comes out of the box. Or refuse it, saying why.',
+  };
+}

@@ -4005,8 +4005,66 @@ export const COLLECTIONS = [
       ['note', 's', 500, false],
       ['active', 'b', null, true, true],
       ['sort', 'i', null, true, 0],
+      /**
+       * The box's link for reporting spends from a phone, with no login.
+       *
+       * Only a hash of it: the link itself is shown once, to the admin who
+       * made it, and anybody who can read the boxes (every member of staff)
+       * cannot rebuild it from this. A new link replaces the old one, which
+       * stops working. Blank: the box has no link. See box-links.js.
+       */
+      ['link_hash', 's', 64, false],
+      ['link_made_at', 'd', null, false],
+      ['link_made_by', 's', 64, false],
     ],
-    indexes: [['venue_active', 'key', ['venue_id', 'active']]],
+    indexes: [
+      ['venue_active', 'key', ['venue_id', 'active']],
+      ['link_hash', 'key', ['link_hash']],
+    ],
+  },
+  {
+    /**
+     * A spend reported from a petty cash box's link, waiting to be recorded.
+     *
+     * The holder spent the box's cash and said what on, item by item, from
+     * their phone. Nothing has moved yet: a manager checks it and records it
+     * through the ordinary spend form, which puts the items on the shelf,
+     * takes the money out of the box and writes the books, exactly as a
+     * spend typed at the till does. Or refuses it, with a reason the holder
+     * sees on their link. Written only by the server, which checks the link.
+     */
+    id: 'box_reports',
+    name: 'Petty cash reports',
+    perms: { read: MGMT, create: [], update: MGMT, delete: ADMIN },
+    attributes: [
+      ['venue_id', 's', 64, true],
+      ['float_id', 's', 64, true],
+      ['module', 'e', ['kitchen', 'craft', 'bar'], false],
+      ['status', 'e', ['waiting', 'recorded', 'refused'], true, 'waiting'],
+      // The day it was bought, YYYY-MM-DD, as the holder said.
+      ['bought_on', 's', 10, false],
+      // The vendor: one on the supplier list, or a name typed by the holder.
+      ['supplier_id', 's', 64, false],
+      ['payee', 's', 120, false],
+      ['category_key', 's', 64, false],
+      // The items, as JSON: [{ ingredient_id, name, unit, buy_key, qty, unit_price, total }].
+      ['lines', 's', 20000, false, '[]'],
+      // Minor units: the lines added up.
+      ['total', 'i', null, true, 0],
+      ['note', 's', 1000, false],
+      ['receipt_file_id', 's', 64, false],
+      // Who sent it, in their own words: the link has no login.
+      ['reported_by', 's', 120, false],
+      ['decided_by', 's', 64, false],
+      ['decided_at', 'd', null, false],
+      ['decided_note', 's', 500, false],
+      // The spend it became, once recorded.
+      ['expense_id', 's', 64, false],
+    ],
+    indexes: [
+      ['float_status', 'key', ['float_id', 'status']],
+      ['status_created', 'key', ['status', '$createdAt']],
+    ],
   },
   {
     /**

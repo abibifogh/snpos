@@ -33,6 +33,10 @@ export interface ImprestFloatDoc extends Doc {
   note?: string;
   active?: boolean;
   sort?: number;
+  /** The SHA-256 of the box's link for reporting spends; blank for none. See box-links.ts. */
+  link_hash?: string;
+  link_made_at?: string | null;
+  link_made_by?: string;
 }
 
 export interface ImprestMovementDoc extends Doc, ImprestMovement {
