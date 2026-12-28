@@ -15,7 +15,8 @@ import { humanError } from '../lib';
  * The link ends in a short code, suggested as the first four letters of the
  * box's name and two numbers (barp42), which can be changed before it is
  * saved. Kept on the box, so it can be copied again at any time. Changing it
- * replaces the link: the old one stops working. See box-links.ts.
+ * replaces the link: the old one stops working. What is sent through it is
+ * recorded at once, with no approval. See box-links.ts.
  */
 export function BoxLinkPanel({ box, userId, names, money, onChanged }: {
   box: ImprestFloatDoc;
@@ -89,8 +90,9 @@ export function BoxLinkPanel({ box, userId, names, money, onChanged }: {
       </div>
       <p className="small dim" style={{ margin: '0.3rem 0 0.5rem' }}>
         Whoever holds the box opens it on their phone, with no login, and reports each spend: the vendor, each item
-        with how many and what one cost, and a receipt photo if they have one. Each report waits on To do for a
-        manager to check and record.
+        with how many and what one cost, and a receipt photo if they have one. It is recorded at once, out of this
+        box, with no approval: the money comes off the box and the items go on the shelf. Anything that cannot be
+        recorded waits on To do.
       </p>
 
       {editing ? (
@@ -103,8 +105,9 @@ export function BoxLinkPanel({ box, userId, names, money, onChanged }: {
           <div className="small dim" style={{ overflowWrap: 'anywhere' }}>{preview}</div>
           {problem && codeText && <div className="small dim">{problem}</div>}
           <p className="small dim" style={{ margin: 0 }}>
-            Short is easy to share, and also easy to guess. A guess can only send a report for a manager to check, but
-            it can see what is left in the box, so make it longer if that matters.
+            Short is easy to share, and also easy to guess. Anybody holding the link records spends out of this box
+            straight away, with no approval, and sees what is left in it. Make it longer and harder to guess if that
+            matters, and change it if it gets passed around.
           </p>
           <div className="row row-wrap" style={{ gap: '0.4rem' }}>
             <Button size="sm" variant="primary" loading={busy} disabled={!!problem} onClick={() => void save()}>Save link</Button>

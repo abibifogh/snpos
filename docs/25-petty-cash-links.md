@@ -2,13 +2,14 @@
 
 Whoever holds a petty cash box can report what they spend from their phone, the way a float holder does in **Insight**. Each box can have one link. Opening it needs no login.
 
-Nothing moves when a report is sent. It waits on **To do**. A manager checks it there and records it through the ordinary spend form, which:
+**A report is recorded the moment it is sent, with no manager's approval.** The server writes the spend exactly as the till's spend form would:
 
-- puts the items on the shelf;
-- takes the money out of the box;
-- writes the books.
+- the spend, approved, paid out of the box;
+- the box's own record of the money going out;
+- each item onto the side's store room, at the average cost;
+- the books, which follow from the spend's own event, as for any spend.
 
-This is exactly what happens when a spend is typed at the till. The manager can also refuse a report, giving a reason that the holder then sees on their link.
+If a report cannot be recorded (for example, the business has no payment method to file it under), it waits on **To do** instead. A manager then records it through the ordinary spend form, or refuses it with a reason the holder sees on their link.
 
 ## Making a link
 
@@ -22,7 +23,9 @@ On **Petty cash**, open a box. Whoever may fund boxes sees **Link for reporting 
 - **Change the link.** The old one stops working.
 - **Switch it off.** Anyone holding the link is told it no longer works.
 
-A short link is easy to share and also easy to guess. A guess can only send a report for a manager to check, but it can see what is left in the box. Make the link longer if that matters. The panel says so when the link is being made.
+A short link is easy to share and also easy to guess. Because reports are recorded straight away, anyone holding the link can record spends out of the box and see what is left in it. Make the link longer and harder to guess if that matters, and change it if it gets passed around. The panel says so when the link is being made.
+
+A recorded spend can still be corrected or refused later on the spend screens, like any other spend.
 
 The panel also shows how many reports from the box are waiting, and links to To do.
 
@@ -63,19 +66,25 @@ Two paths on the notify function, in `functions/notify/src/box-links.js`. Both t
 
 **The code is checked first.** A code that is missing, too short, unknown, or belongs to a box that has been switched off gets 404, *This link no longer works*, before anything else is read. The page calls the function through Appwrite as a guest. The notify function already takes executions from `any`, for the group hub's sign-in hand-off.
 
-## On To do
+## Recording, and To do
 
-Each waiting report is a row under **Petty cash reported**, worth its total.
+`recordReport`, in `box-links.js`, writes the following, under `created_by: box_link`:
 
-- **Check and record** opens the spend form, paid from that box and filled in from the report:
-  - the supplier, or the typed vendor;
-  - the items, with quantities and totals;
-  - the category from the first item;
-  - the receipt;
-  - a note saying who reported it, from which link, and the day it was bought.
+1. **The items first**, under the spend's id, so the books written from the spend see them. A pack is converted to counting units (two crates of 24 are 48 bottles), with the unit cost per bottle.
+2. **The spend**:
+   - `source: box`, `imprest_float_id` set to the box, `from_takings: false`;
+   - `approval_status: approved`;
+   - the first enabled cash method (or, failing that, the first enabled method) as how it was paid;
+   - the category from the first item, the vendor, the receipt, and a note saying who reported it, from which link, and the day it was bought.
+3. **The box's movement**: the total, going out.
+4. **Each stocked item** to the side's store room (or its first place), with the level, the total and the average cost updated. The same rules as `receiveStock` and `adjustLevel` in core.
 
-  The manager can change anything before saving. Saving records the spend as **approved**, since checking it is the approval, and marks the report `recorded` with the spend's id.
-- **Refuse** asks for a reason. The report becomes `refused`, and nothing is recorded.
+Once the spend is written, the report is marked `recorded` with the spend's id. This holds even if an item then fails to reach the shelf, so the report is never recorded twice; such a failure is noted on the report.
+
+A report that could not be recorded at all stays `waiting` and is a row on To do under **Petty cash reported**:
+
+- **Check and record** opens the spend form, paid from that box and filled in from the report. Saving records it as approved and marks the report recorded.
+- **Refuse** asks for a reason, which the holder sees.
 
 ## Setting it up
 

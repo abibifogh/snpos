@@ -70,14 +70,15 @@ async function listAll(db, DB_ID, Query, table, queries = []) {
  * and the caller is told which were dropped.
  */
 export function droppingWriter(db, DB_ID) {
-  return async function saveDropping(table, id, payload) {
+  /** `newId` names a document being created; left out, Appwrite picks one. */
+  return async function saveDropping(table, id, payload, newId) {
     const body = { ...payload };
     const dropped = [];
     for (let attempt = 0; attempt < 16; attempt += 1) {
       try {
         const doc = id
           ? await db.updateDocument(DB_ID, table, id, body)
-          : await db.createDocument(DB_ID, table, 'unique()', body);
+          : await db.createDocument(DB_ID, table, newId || 'unique()', body);
         return { doc, dropped };
       } catch (e) {
         const unknown = /unknown attribute:?\s*"?([A-Za-z0-9_]+)"?/i.exec(String(e?.message ?? e));

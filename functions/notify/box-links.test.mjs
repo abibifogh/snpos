@@ -24,10 +24,19 @@ function world() {
     ],
     imprest_movements: [{ float_id: 'bx', amount: 50000 }, { float_id: 'bx', amount: -12000 }],
     ingredients: [
-      { $id: 'tonic', module: 'bar', name: 'Tonic water', unit: 'bottle', pack_size: 24, pack_name: 'crate', active: true },
-      { $id: 'lime', module: 'bar', name: 'Limes', unit: 'each', active: true },
+      { $id: 'tonic', module: 'bar', name: 'Tonic water', unit: 'bottle', pack_size: 24, pack_name: 'crate', active: true, current_qty: 24, base_unit_cost: 300, expense_category_key: 'drinks' },
+      { $id: 'lime', module: 'bar', name: 'Limes', unit: 'each', active: true, current_qty: 0, base_unit_cost: 0 },
       { $id: 'rice', module: 'kitchen', name: 'Rice', unit: 'kg', active: true },
     ],
+    payment_methods: [{ $id: 'momo', kind: 'momo', enabled: true }, { $id: 'cash', kind: 'cash', enabled: true }],
+    stock_locations: [
+      { $id: 'counter', venue_id: 'main', module: 'bar', kind: 'counter', active: true },
+      { $id: 'store', venue_id: 'main', module: 'bar', kind: 'store', active: true },
+    ],
+    stock_levels: [{ $id: 'l1', ingredient_id: 'tonic', location_id: 'counter', qty: 24 }],
+    shift_expenses: [],
+    expense_items: [],
+    stock_movements: [],
     suppliers: [{ $id: 's1', name: 'A Drinks Depot', active: true }, { $id: 's2', name: 'Gone Ltd', active: false }],
     box_reports: [],
   };
@@ -42,8 +51,14 @@ function world() {
       throw new Error('Document not found');
     },
     async createDocument(_d, table, id, data) {
-      const row = { $id: id, $createdAt: new Date().toISOString(), ...data };
+      const row = { $id: id === 'unique()' ? `u${(n += 1)}` : id, $createdAt: new Date().toISOString(), ...data };
       tables[table].push(row);
+      return row;
+    },
+    async updateDocument(_d, table, id, data) {
+      const row = (tables[table] || []).find((r) => r.$id === id);
+      if (!row) throw new Error('Document not found');
+      Object.assign(row, data);
       return row;
     },
   };
@@ -104,22 +119,49 @@ test('a short code opens its box, however it is typed', async () => {
   assert.equal((await call(w, '/box/open', { token: 'kitc 07' })).status, 404, 'not a code');
 });
 
-test('a report is kept waiting, with the totals worked out here', async () => {
+test('a report is recorded at once, out of the box, the way the till records a spend', async () => {
   const w = world();
   const r = await call(w, '/box/report', report());
   assert.equal(r.status, 200);
+  assert.equal(r.body.recorded, true);
   const kept = w.tables.box_reports[0];
-  assert.equal(kept.status, 'waiting');
-  assert.equal(kept.float_id, 'bx');
-  assert.equal(kept.module, 'bar');
-  assert.equal(kept.payee, 'A Drinks Depot');
+  assert.equal(kept.status, 'recorded', 'no manager in between');
   assert.equal(kept.total, 2 * 9600 + 10 * 150, "the page's sum is not taken on trust");
-  assert.deepEqual(JSON.parse(kept.lines).map((l) => [l.name, l.buy_key, l.total]), [['Tonic water', 'pack', 19200], ['Limes', 'unit', 1500]]);
-  assert.equal(kept.receipt_file_id, '', 'no receipt: still kept');
-  assert.equal(w.tables.imprest_movements.length, 2, 'nothing moved: a manager records it');
+  const spend = w.tables.shift_expenses[0];
+  assert.equal(spend.$id, kept.expense_id);
+  assert.deepEqual(
+    [spend.amount, spend.source, spend.imprest_float_id, spend.from_takings, spend.approval_status, spend.paid_from_method_id, spend.supplier_id, spend.category_key, spend.kind],
+    [20700, 'box', 'bx', false, 'approved', 'cash', 's1', 'drinks', 'stock'],
+  );
+  assert.match(spend.note, /^Reported by Esi Test from the Bar petty cash link, bought 2026-12-01/);
+  assert.deepEqual(w.tables.expense_items.map((i) => [i.expense_id === spend.$id, i.name_snapshot, i.qty, i.unit_cost, i.line_total]), [
+    [true, 'Tonic water', 48, 400, 19200],
+    [true, 'Limes', 10, 150, 1500],
+  ], 'two crates are 48 bottles at 4.00 a bottle');
+  assert.deepEqual(w.tables.imprest_movements.at(-1), {
+    $id: w.tables.imprest_movements.at(-1).$id, $createdAt: w.tables.imprest_movements.at(-1).$createdAt,
+    venue_id: 'main', float_id: 'bx', amount: -20700, kind: 'spend', ref_type: 'expense', ref_id: spend.$id, entry_id: '',
+    note: spend.note, created_by: 'box_link', occurred_at: w.tables.imprest_movements.at(-1).occurred_at,
+  });
+  assert.deepEqual(w.tables.stock_movements.map((m) => [m.ingredient_id, m.qty_delta, m.location_id, m.ref_id === spend.$id]), [
+    ['tonic', 48, 'store', true], ['lime', 10, 'store', true],
+  ], 'into the store room');
+  const tonic = w.tables.ingredients.find((i) => i.$id === 'tonic');
+  assert.deepEqual([tonic.current_qty, tonic.base_unit_cost, tonic.last_unit_cost], [72, 367, 400], 'the total from the places, the cost averaged');
+  assert.equal(w.tables.stock_levels.find((l) => l.ingredient_id === 'tonic' && l.location_id === 'store').qty, 48);
   const again = await call(w, '/box/report', report());
-  assert.equal(again.body.already, true, 'pressed twice is the same report');
-  assert.equal(w.tables.box_reports.length, 1);
+  assert.equal(again.body.already, true, 'pressed twice is the same spend');
+  assert.equal(w.tables.shift_expenses.length, 1);
+});
+
+test('when it cannot be recorded, it waits on To do for a manager rather than being lost', async () => {
+  const w = world();
+  w.tables.payment_methods = [];
+  const r = await call(w, '/box/report', report());
+  assert.equal(r.status, 200);
+  assert.equal(r.body.recorded, false);
+  assert.equal(w.tables.box_reports[0].status, 'waiting');
+  assert.equal(w.tables.shift_expenses.length, 0);
 });
 
 test('the vendor is required, the receipt is not, and the items must be this side\'s', async () => {
