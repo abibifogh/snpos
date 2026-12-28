@@ -92,6 +92,18 @@ test('a link opens its box, and only a live link opens anything', async () => {
   }
 });
 
+test('a short code opens its box, however it is typed', async () => {
+  const w = world();
+  w.tables.imprest_floats.push({ $id: 'kx', name: 'Kitchen petty cash', module: 'kitchen', active: true, link_hash: hashToken('kitc07') });
+  for (const code of ['kitc07', 'KITC07', ' Kitc07 ']) {
+    const r = await call(w, '/box/open', { token: code });
+    assert.equal(r.status, 200, code);
+    assert.equal(r.body.box.name, 'Kitchen petty cash');
+  }
+  assert.equal((await call(w, '/box/open', { token: 'kit' })).status, 404, 'too short to be one');
+  assert.equal((await call(w, '/box/open', { token: 'kitc 07' })).status, 404, 'not a code');
+});
+
 test('a report is kept waiting, with the totals worked out here', async () => {
   const w = world();
   const r = await call(w, '/box/report', report());

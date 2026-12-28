@@ -3,10 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   reportLines, reportTotal, reportProblem, reportLineTotal, spendFillFromReport, reportSpendNote, boxLinkUrl,
-  tokenFromPath, boxReportWords, moneyFromText,
+  tokenFromPath, boxReportWords, moneyFromText, suggestBoxCode, boxCodeProblem, normalBoxCode,
 } from '../box-links.ts';
 import type { BoxReportLine } from '../box-links.ts';
-import { reportProblem as serverProblem, lineTotal as serverLineTotal } from '../../../../functions/notify/src/box-links.js';
+import { reportProblem as serverProblem, lineTotal as serverLineTotal, hashToken } from '../../../../functions/notify/src/box-links.js';
+import { createHash } from 'node:crypto';
 
 const items = [
   { $id: 'tonic', name: 'Tonic water', unit: 'bottle' },
@@ -71,4 +72,21 @@ test('the link, and finding the token in it again', () => {
   const w = boxReportWords({ boxName: 'Bar petty cash', vendor: 'A Drinks Depot', reportedBy: 'Esi', lines: good, hasReceipt: false });
   assert.equal(w.title, 'Bar petty cash: Tonic water from A Drinks Depot');
   assert.match(w.detail, /no receipt/);
+});
+
+test('a short link: four letters of the name and two numbers, editable, never one already taken', () => {
+  const rolling = (...r: number[]) => { let k = 0; return () => r[k++ % r.length]; };
+  assert.equal(suggestBoxCode('Bar petty cash', new Set(), rolling(0.42)), 'barp42');
+  assert.equal(suggestBoxCode('Bar petty cash', new Set(['barp42']), rolling(0.42, 0.07)), 'barp07', 'a taken one is rolled again');
+  assert.equal(suggestBoxCode('Kō', new Set(), () => 0.05), 'kobo05', 'a short name is made up with "box"');
+  assert.equal(boxCodeProblem('barp42'), null);
+  assert.equal(boxCodeProblem('Bar-P42'), null, 'capitals and hyphens are fine');
+  assert.match(boxCodeProblem('bp4') ?? '', /At least 4/);
+  assert.match(boxCodeProblem('bar p42') ?? '', /letters, numbers and hyphens/);
+  assert.equal(normalBoxCode(' BarP42 '), 'barp42');
+  assert.equal(tokenFromPath('/box/BarP42'), 'BarP42');
+  // The page hashes the code the way the server does: however it was typed.
+  const pageHash = createHash('sha256').update(normalBoxCode('BarP42')).digest('hex');
+  assert.equal(hashToken('BarP42'), pageHash);
+  assert.equal(hashToken(' barp42'), pageHash);
 });

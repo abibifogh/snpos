@@ -4008,11 +4008,12 @@ export const COLLECTIONS = [
       /**
        * The box's link for reporting spends from a phone, with no login.
        *
-       * Only a hash of it: the link itself is shown once, to the admin who
-       * made it, and anybody who can read the boxes (every member of staff)
-       * cannot rebuild it from this. A new link replaces the old one, which
-       * stops working. Blank: the box has no link. See box-links.js.
+       * The short code its address ends in (barp42), kept so the link can be
+       * copied again, and its SHA-256, which is what the server finds the box
+       * by. A new code replaces the old link, which stops working. Blank: the
+       * box has no link. See box-links.js.
        */
+      ['link_code', 's', 40, false],
       ['link_hash', 's', 64, false],
       ['link_made_at', 'd', null, false],
       ['link_made_by', 's', 64, false],
