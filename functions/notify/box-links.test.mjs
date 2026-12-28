@@ -1,0 +1,134 @@
+/**
+ * A petty cash box's link: the holder opens the box and reports a spend from
+ * a phone. The link is the key, checked by its hash before anything is read;
+ * a report is checked against the box's own items and the supplier list, its
+ * totals worked out here, and it only waits for a manager. Made-up names.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { handleBoxLinks, hashToken, reportProblem, lineTotal } from './src/box-links.js';
+
+const TOKEN = 'a-long-random-token-for-the-bar-box-0001';
+const Query = {
+  equal: (field, value) => ({ field, value }),
+  limit: () => ({ limit: true }),
+  cursorAfter: () => ({ cursor: true }),
+};
+
+function world() {
+  let n = 0;
+  const tables = {
+    imprest_floats: [
+      { $id: 'bx', name: 'Bar petty cash', module: 'bar', fixed_amount: 50000, active: true, link_hash: hashToken(TOKEN) },
+      { $id: 'old', name: 'Old box', module: 'bar', active: false, link_hash: hashToken('a-switched-off-box-link-token-000') },
+    ],
+    imprest_movements: [{ float_id: 'bx', amount: 50000 }, { float_id: 'bx', amount: -12000 }],
+    ingredients: [
+      { $id: 'tonic', module: 'bar', name: 'Tonic water', unit: 'bottle', pack_size: 24, pack_name: 'crate', active: true },
+      { $id: 'lime', module: 'bar', name: 'Limes', unit: 'each', active: true },
+      { $id: 'rice', module: 'kitchen', name: 'Rice', unit: 'kg', active: true },
+    ],
+    suppliers: [{ $id: 's1', name: 'A Drinks Depot', active: true }, { $id: 's2', name: 'Gone Ltd', active: false }],
+    box_reports: [],
+  };
+  const db = {
+    async listDocuments(_d, table, queries = []) {
+      let rows = tables[table] || [];
+      for (const q of queries) if (q.field) rows = rows.filter((r) => (Array.isArray(q.value) ? q.value.includes(r[q.field]) : r[q.field] === q.value));
+      return { documents: rows, total: rows.length };
+    },
+    async getDocument(_d, table) {
+      if (table === 'settings') return { currency_symbol: 'GH₵', currency_decimals: 2, restaurant_name: 'Test Bistro' };
+      throw new Error('Document not found');
+    },
+    async createDocument(_d, table, id, data) {
+      const row = { $id: id, $createdAt: new Date().toISOString(), ...data };
+      tables[table].push(row);
+      return row;
+    },
+  };
+  const stored = [];
+  const storage = { async createFile(bucket, _id, file) { stored.push({ bucket, file }); return { $id: `f${stored.length}` }; } };
+  return { tables, db, storage, stored, newId: () => `r${(n += 1)}` };
+}
+
+async function call(w, path, body, method = 'POST') {
+  let answer;
+  const res = { json: (b, status = 200) => { answer = { body: b, status }; return answer; } };
+  const out = await handleBoxLinks({
+    req: { path, method, bodyJson: body }, res, db: w.db, DB_ID: 'x', Query, storage: w.storage, newId: w.newId,
+    makeFile: async (buf, name) => ({ buf, name }),
+  });
+  return out === null ? null : answer;
+}
+
+const report = (over = {}) => ({
+  token: TOKEN, reportedBy: 'Esi Test', supplierId: 's1', boughtOn: '2026-12-01',
+  lines: [
+    { ingredient_id: 'tonic', qty: 2, unit_price: 9600, buy_key: 'pack', total: 1 },
+    { ingredient_id: 'lime', qty: 10, unit_price: 150, total: 1500 },
+  ],
+  ...over,
+});
+
+test('only the two box paths, POST only', async () => {
+  const w = world();
+  assert.equal(await call(w, '/approvals/list', {}), null, 'anything else is not answered here');
+  assert.equal((await call(w, '/box/open', { token: TOKEN }, 'GET')).status, 405);
+});
+
+test('a link opens its box, and only a live link opens anything', async () => {
+  const w = world();
+  const ok = await call(w, '/box/open', { token: TOKEN });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.box.name, 'Bar petty cash');
+  assert.equal(ok.body.balance, 38000);
+  assert.deepEqual(ok.body.items.map((i) => i.$id), ['lime', 'tonic'], "the bar's items only, by name");
+  assert.deepEqual(ok.body.suppliers.map((s) => s.$id), ['s1'], 'a supplier switched off is not offered');
+  for (const bad of ['', 'short', 'a-long-random-token-for-the-bar-box-0002', 'a-switched-off-box-link-token-000']) {
+    const r = await call(w, '/box/open', { token: bad });
+    assert.equal(r.status, 404, `${bad || 'no token'} opens nothing`);
+    assert.match(r.body.error, /no longer works/);
+  }
+});
+
+test('a report is kept waiting, with the totals worked out here', async () => {
+  const w = world();
+  const r = await call(w, '/box/report', report());
+  assert.equal(r.status, 200);
+  const kept = w.tables.box_reports[0];
+  assert.equal(kept.status, 'waiting');
+  assert.equal(kept.float_id, 'bx');
+  assert.equal(kept.module, 'bar');
+  assert.equal(kept.payee, 'A Drinks Depot');
+  assert.equal(kept.total, 2 * 9600 + 10 * 150, "the page's sum is not taken on trust");
+  assert.deepEqual(JSON.parse(kept.lines).map((l) => [l.name, l.buy_key, l.total]), [['Tonic water', 'pack', 19200], ['Limes', 'unit', 1500]]);
+  assert.equal(kept.receipt_file_id, '', 'no receipt: still kept');
+  assert.equal(w.tables.imprest_movements.length, 2, 'nothing moved: a manager records it');
+  const again = await call(w, '/box/report', report());
+  assert.equal(again.body.already, true, 'pressed twice is the same report');
+  assert.equal(w.tables.box_reports.length, 1);
+});
+
+test('the vendor is required, the receipt is not, and the items must be this side\'s', async () => {
+  const w = world();
+  assert.match((await call(w, '/box/report', report({ supplierId: '', payee: '' }))).body.error, /vendor/);
+  assert.equal((await call(w, '/box/report', report({ supplierId: '', payee: 'Market woman, Makola' }))).status, 200, 'a vendor not on the list, by name');
+  assert.match((await call(w, '/box/report', report({ supplierId: 's2' }))).body.error, /not on the list/);
+  assert.match((await call(w, '/box/report', report({ lines: [{ ingredient_id: 'rice', qty: 1, unit_price: 100 }] }))).body.error, /stock list/);
+  assert.match((await call(w, '/box/report', report({ reportedBy: '' }))).body.error, /who you are/);
+  const withPhoto = await call(w, '/box/report', report({ supplierId: '', payee: 'Another vendor', receipt: { mime: 'image/jpeg', data: Buffer.from('jpeg').toString('base64') } }));
+  assert.equal(withPhoto.status, 200);
+  assert.equal(w.stored.length, 1, 'a receipt, when there is one, goes in the bucket');
+  assert.equal(w.tables.box_reports.at(-1).receipt_file_id, 'f1');
+});
+
+test('the rules both ends share', () => {
+  const lines = [{ ingredient_id: 'tonic', name: 'Tonic', qty: 2, unit_price: 100, total: 200 }];
+  assert.equal(reportProblem({ reportedBy: 'Esi', supplierId: 's1', lines }, '2026-12-01'), null);
+  assert.match(reportProblem({ reportedBy: 'Esi', supplierId: 's1', boughtOn: '2026-12-02', lines }, '2026-12-01'), /future/);
+  assert.match(reportProblem({ reportedBy: 'Esi', supplierId: 's1', lines: [...lines, { ingredient_id: '', name: 'Taxi', qty: 1, unit_price: 500, total: 500 }] }, '2026-12-01'), /report of their own/);
+  assert.match(reportProblem({ reportedBy: 'Esi', supplierId: 's1', lines: [...lines, ...lines] }, '2026-12-01'), /Each item once/);
+  assert.match(reportProblem({ reportedBy: 'Esi', supplierId: 's1', lines: [{ ...lines[0], unit_price: 0 }] }, '2026-12-01'), /cost/);
+  assert.equal(lineTotal(3, 333.4), 1000);
+});

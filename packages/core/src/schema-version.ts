@@ -6,4 +6,4 @@
  * when the row says something else, the database is behind and the apps say
  * so. See scripts/schema-fingerprint.mjs.
  */
-export const SCHEMA_VERSION = '7bf3dc9ea0e6';
+export const SCHEMA_VERSION = 'bc0c134858d8';

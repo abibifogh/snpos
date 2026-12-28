@@ -19,6 +19,9 @@ import { atSellingPrice } from './waiting-lines';
 import { ordersWaiting } from './purchase-orders-store';
 import { loadAllSuspense } from './suspense-store';
 import { suspenseTodoWords } from './suspense';
+import { waitingBoxReports } from './box-links-store';
+import { boxReportWords, readReportLines } from './box-links';
+import { loadFloats } from './imprest';
 
 /**
  * Everything waiting for somebody senior, read once.
@@ -153,8 +156,27 @@ export async function loadWaiting(venueId: string, money: (minor: number) => str
     };
   }));
 
+  /*
+    Spends a box holder reported from the box's link: a manager checks each
+    and records it on the spend form, or refuses it. See box-links.ts.
+  */
+  const boxReports = await waitingBoxReports().catch(() => []);
+  const boxes = boxReports.length ? await loadFloats(venueId).catch(() => []) : [];
+  const boxItems: WaitingItem[] = boxReports.map((r) => {
+    const box = boxes.find((b) => b.$id === r.float_id);
+    const w = boxReportWords({
+      boxName: box?.name, vendor: r.payee, reportedBy: r.reported_by, boughtOn: r.bought_on,
+      lines: readReportLines(r.lines), hasReceipt: !!r.receipt_file_id,
+    });
+    return {
+      id: `box:${r.$id}`, kind: 'box_report' as const, title: w.title, detail: w.detail,
+      at: r.$createdAt || '', value: r.total || 0,
+      ref: { kind: 'box_report' as const, reportId: r.$id, boxId: r.float_id, module: r.module || box?.module || 'kitchen' },
+    };
+  });
+
   return {
-    items: [...items, ...cleanItems, ...askItems, ...suspenseItems],
+    items: [...items, ...cleanItems, ...askItems, ...suspenseItems, ...boxItems],
     names,
     spends: new Map(pendingSpends.map((s) => [s.$id, s])),
     tabShifts: new Map(tabShifts.map((s) => [s.$id, s])),

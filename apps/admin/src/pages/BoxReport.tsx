@@ -1,0 +1,314 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Functions, ExecutionMethod } from 'appwrite';
+import { Badge, Button, Card, Field, Input, Notice, Select, Spinner, Textarea } from '@snpos/ui';
+import {
+  client, reportLines, reportTotal, reportProblem, reportLineTotal, moneyFromText, qtyFromText, REPORT_STATUS_WORDS,
+} from '@snpos/core';
+import type { ReportDraftLine, BoxReportStatus } from '@snpos/core';
+
+/**
+ * A petty cash box's link: the holder reports a spend from their phone.
+ *
+ * No login. The page asks the server for the box by the token in its
+ * address, and sends the report back the same way; the server checks the
+ * token every time. See functions/notify/src/box-links.js, and box-links.ts
+ * for the rules both ends share.
+ *
+ * Itemised like the till's spend form: the vendor first (required), then each
+ * item from the side's stock list with how many and what one cost, the line
+ * totals and the total working themselves out. A receipt photo if there is
+ * one; it is not required. A manager records it on To do.
+ */
+
+interface Opened {
+  box: { name: string; module: string; fixed: number };
+  sides: string[];
+  balance: number;
+  waiting: number;
+  money: { symbol: string; code: string; decimals: number; before: boolean };
+  business: string;
+  items: { $id: string; name: string; unit: string; module: string; pack_size: number; pack_name: string }[];
+  suppliers: { $id: string; name: string }[];
+  recent: { id: string; at: string; total: number; status: BoxReportStatus; vendor: string; note: string }[];
+}
+
+const OTHER = '__other__';
+const SIDE_WORDS: Record<string, string> = { kitchen: 'Kitchen', bar: 'Bar', craft: 'Shop' };
+const blankLine = (): ReportDraftLine => ({ ingredientId: '', qtyText: '', unitPriceText: '', buyKey: 'unit' });
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/** One call to the server's box paths, as a guest. */
+async function call<T>(path: '/box/open' | '/box/report', body: Record<string, unknown>): Promise<T> {
+  const run = await new Functions(client).createExecution('notify', JSON.stringify(body), false, path, ExecutionMethod.POST, {
+    'content-type': 'application/json',
+  });
+  let out: { ok?: boolean; error?: string } & Record<string, unknown> = {};
+  try { out = JSON.parse(run.responseBody || '{}'); } catch { /* answered below */ }
+  if (!out.ok) throw new Error(out.error || 'That did not go through. Check your signal and try again.');
+  return out as T;
+}
+
+/** A photo made small enough to send over a phone signal: at most 1600 pixels, as JPEG. */
+async function receiptData(file: File): Promise<{ mime: string; data: string } | null> {
+  const toBase64 = (blob: Blob) => new Promise<string>((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(',')[1] ?? '');
+    r.onerror = () => no(r.error);
+    r.readAsDataURL(blob);
+  });
+  if (file.type === 'application/pdf') return file.size < 3_500_000 ? { mime: 'application/pdf', data: await toBase64(file) } : null;
+  if (!file.type.startsWith('image/')) return null;
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) return file.size < 3_500_000 ? { mime: file.type, data: await toBase64(file) } : null;
+  const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/jpeg', 0.75));
+  return blob ? { mime: 'image/jpeg', data: await toBase64(blob) } : null;
+}
+
+export function BoxReportPage({ token }: { token: string }) {
+  const nameKey = `box-link-name:${token.slice(0, 12)}`;
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reportedBy, setReportedBy] = useState(() => { try { return localStorage.getItem(nameKey) ?? ''; } catch { return ''; } });
+  const [side, setSide] = useState('');
+  const [vendor, setVendor] = useState('');
+  const [payee, setPayee] = useState('');
+  const [boughtOn, setBoughtOn] = useState(today());
+  const [lines, setLines] = useState<ReportDraftLine[]>([blankLine()]);
+  const [note, setNote] = useState('');
+  const [receipt, setReceipt] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<number | null>(null);
+
+  const load = async () => {
+    setLoadError(null);
+    try {
+      const o = await call<Opened>('/box/open', { token });
+      setOpened(o);
+      setSide((s) => s || (o.box.module || (o.sides.length === 1 ? o.sides[0] : '')));
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  useEffect(() => { void load(); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const decimals = opened?.money.decimals ?? 2;
+  const money = (minor: number) => {
+    if (!opened) return String(minor);
+    const n = (minor / 10 ** decimals).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+    const sym = opened.money.symbol || opened.money.code;
+    return opened.money.before ? `${sym}${n}` : `${n} ${sym}`;
+  };
+  const items = useMemo(() => (opened?.items ?? []).filter((i) => !side || i.module === side), [opened, side]);
+  const sent_ = reportLines(lines, items, decimals);
+  const total = reportTotal(sent_);
+  const problem = reportProblem({
+    reportedBy, boughtOn, supplierId: vendor && vendor !== OTHER ? vendor : '', payee: vendor === OTHER ? payee : '', lines: sent_,
+  }, today()) ?? (!side ? 'Choose which side it was for.' : null);
+
+  const setLine = (i: number, patch: Partial<ReportDraftLine>) =>
+    setLines((all) => {
+      const next = all.map((l, j) => (j === i ? { ...l, ...patch } : l));
+      // Always one blank row at the end, so adding another is just carrying on.
+      const last = next[next.length - 1];
+      return last && (last.ingredientId || last.name) ? [...next, blankLine()] : next;
+    });
+
+  const send = async () => {
+    if (problem) { setError(problem); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      try { localStorage.setItem(nameKey, reportedBy.trim()); } catch { /* a convenience only */ }
+      const photo = receipt ? await receiptData(receipt).catch(() => null) : null;
+      const out = await call<{ total: number }>('/box/report', {
+        token,
+        reportedBy: reportedBy.trim(),
+        module: side,
+        boughtOn,
+        supplierId: vendor !== OTHER ? vendor : '',
+        payee: vendor === OTHER ? payee.trim() : '',
+        lines: sent_,
+        note: note.trim(),
+        ...(photo ? { receipt: photo } : {}),
+      });
+      setSent(out.total);
+      setVendor(''); setPayee(''); setLines([blankLine()]); setNote(''); setReceipt(null); setBoughtOn(today());
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loadError) {
+    return (
+      <div className="box-link">
+        <Card title="Petty cash"><Notice>{loadError}</Notice></Card>
+      </div>
+    );
+  }
+  if (!opened) return <div className="box-link"><Spinner /></div>;
+
+  return (
+    <div className="box-link">
+      <header style={{ marginBottom: '0.8rem' }}>
+        <div className="small dim">{opened.business}</div>
+        <h1 style={{ margin: '0.1rem 0' }}>{opened.box.name}</h1>
+        <div className="small" style={{ overflowWrap: 'anywhere' }}>
+          In the box: <b>{money(opened.balance - opened.waiting)}</b>
+          {opened.waiting > 0 && <span className="dim"> after {money(opened.waiting)} reported and waiting</span>}
+        </div>
+      </header>
+
+      {sent !== null && (
+        <Notice tone="ok">
+          Sent: {money(sent)}. A manager will check it and record it. You can see where it has got to below.
+        </Notice>
+      )}
+
+      <Card title="Report a spend">
+        <div style={{ display: 'grid', gap: '0.7rem' }}>
+          <Field label="Your name">
+            <Input aria-label="Your name" value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} autoComplete="name" />
+          </Field>
+          {!opened.box.module && opened.sides.length > 1 && (
+            <Field label="For">
+              <Select value={side} onChange={(e) => { setSide(e.target.value); setLines([blankLine()]); }}>
+                <option value="">Choose…</option>
+                {opened.sides.map((s) => <option key={s} value={s}>{SIDE_WORDS[s] ?? s}</option>)}
+              </Select>
+            </Field>
+          )}
+          <div className="grid-2">
+            <Field label="Vendor">
+              <Select aria-label="Vendor" value={vendor} onChange={(e) => setVendor(e.target.value)}>
+                <option value="">Choose the vendor…</option>
+                {opened.suppliers.map((s) => <option key={s.$id} value={s.$id}>{s.name}</option>)}
+                <option value={OTHER}>Not on the list…</option>
+              </Select>
+            </Field>
+            <Field label="Day bought">
+              <Input aria-label="Day bought" type="date" value={boughtOn} max={today()} onChange={(e) => setBoughtOn(e.target.value)} />
+            </Field>
+          </div>
+          {vendor === OTHER && (
+            <Field label="Vendor's name">
+              <Input aria-label="Vendor's name" value={payee} onChange={(e) => setPayee(e.target.value)} placeholder="Who was paid" />
+            </Field>
+          )}
+
+          <div>
+            <div className="small" style={{ fontWeight: 600, marginBottom: '0.3rem' }}>What you bought</div>
+            <div style={{ display: 'grid', gap: '0.6rem' }}>
+              {lines.map((l, i) => {
+                const item = items.find((x) => x.$id === l.ingredientId);
+                const other = l.ingredientId === '' && l.name !== undefined;
+                const qty = qtyFromText(l.qtyText) ?? 0;
+                const each = moneyFromText(l.unitPriceText, decimals) ?? 0;
+                const packed = item && item.pack_size > 1;
+                const blank = !l.ingredientId && l.name === undefined;
+                return (
+                  <div key={i} className="box-link-line">
+                    <div className="row" style={{ gap: '0.4rem' }}>
+                      <Select
+                        aria-label="Item"
+                        value={other ? OTHER : l.ingredientId}
+                        onChange={(e) => (e.target.value === OTHER
+                          ? setLine(i, { ingredientId: '', name: '', buyKey: 'unit' })
+                          : setLine(i, { ingredientId: e.target.value, name: undefined, buyKey: 'unit' }))}
+                      >
+                        <option value="">{i === 0 ? 'Choose an item…' : 'Add another item…'}</option>
+                        {items.map((x) => <option key={x.$id} value={x.$id}>{x.name}</option>)}
+                        <option value={OTHER}>Not on the stock list (a taxi, a repair…)</option>
+                      </Select>
+                      {!blank && lines.length > 1 && (
+                        <Button size="sm" variant="ghost" aria-label="Remove" onClick={() => setLines((all) => all.filter((_, j) => j !== i))}>✕</Button>
+                      )}
+                    </div>
+                    {other && (
+                      <Input style={{ marginTop: '0.35rem' }} placeholder="What it was" value={l.name ?? ''} onChange={(e) => setLine(i, { name: e.target.value })} />
+                    )}
+                    {!blank && (
+                      <div className="box-link-figures">
+                        <Field label={packed ? 'How many' : `How many${item?.unit ? ` (${item.unit})` : ''}`}>
+                          <Input aria-label="How many" inputMode="decimal" value={l.qtyText} onChange={(e) => setLine(i, { qtyText: e.target.value })} />
+                        </Field>
+                        {packed && (
+                          <Field label="In">
+                            <Select aria-label="Counted in" value={l.buyKey ?? 'unit'} onChange={(e) => setLine(i, { buyKey: e.target.value as 'pack' | 'unit' })}>
+                              <option value="unit">{item.unit || 'single'}</option>
+                              <option value="pack">{item.pack_name || 'pack'} of {item.pack_size}</option>
+                            </Select>
+                          </Field>
+                        )}
+                        <Field label={`Price of one${packed && l.buyKey === 'pack' ? ` ${item.pack_name || 'pack'}` : ''}`}>
+                          <Input aria-label="Price of one" inputMode="decimal" value={l.unitPriceText} onChange={(e) => setLine(i, { unitPriceText: e.target.value })} />
+                        </Field>
+                        <div className="box-link-sum">
+                          <span className="small dim">Total</span>
+                          <b>{money(reportLineTotal(qty, each))}</b>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="spread" style={{ alignItems: 'baseline', borderTop: '1px solid var(--border)', paddingTop: '0.5rem' }}>
+            <span>Total</span>
+            <b style={{ fontSize: '1.3rem' }}>{money(total)}</b>
+          </div>
+
+          <Field label="Note (optional)">
+            <Textarea aria-label="Note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
+          </Field>
+          <Field label="Receipt photo (optional)">
+            <input aria-label="Receipt" type="file" accept="image/*,application/pdf" onChange={(e) => setReceipt(e.target.files?.[0] ?? null)} />
+          </Field>
+
+          {error && <Notice>{error}</Notice>}
+          <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void send()}>
+            Send {total > 0 ? money(total) : ''}
+          </Button>
+          {problem && (vendor || lines.some((l) => l.ingredientId || l.name)) && <p className="small dim" style={{ margin: 0 }}>{problem}</p>}
+        </div>
+      </Card>
+
+      {opened.recent.length > 0 && (
+        <Card title="Sent from this box" pad={false}>
+          <div className="table-wrap">
+            <table className="data">
+              <tbody>
+                {opened.recent.map((r) => (
+                  <tr key={r.id}>
+                    <td className="small">
+                      {new Date(r.at).toLocaleDateString([], { day: 'numeric', month: 'short' })}
+                      <div className="dim">{r.vendor}</div>
+                    </td>
+                    <td className="num">{money(r.total)}</td>
+                    <td>
+                      <Badge tone={r.status === 'refused' ? 'warn' : r.status === 'recorded' ? 'ok' : 'default'}>{REPORT_STATUS_WORDS[r.status]}</Badge>
+                      {r.status === 'refused' && r.note && <div className="small dim">{r.note}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}

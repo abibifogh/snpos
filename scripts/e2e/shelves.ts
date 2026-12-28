@@ -21,6 +21,7 @@ import {
   barCountSheet, relinkShelves, pourMissedSales, unpouredForShift, saveBarCount, hasOpeningCount, approveBarCount,
 } from './core/stock.ts';
 import { traceSuspense } from './core/suspense-store.ts';
+import { markBoxReportRecorded, refuseBoxReport, makeBoxLink, boxTokenHash } from './core/box-links-store.ts';
 import { applyQuantityCorrection, createOrder, loadOpenOrders, orderItemsFor } from './core/orders.ts';
 import { unheldWords, storeCountId } from './core/bar-count.ts';
 import {
@@ -431,6 +432,31 @@ console.log('\n=== J3 — A store-room surplus waits in Suspense too, and is on 
   results.push(['J3 and To do is clear', ok(
     'rows', (await loadWaiting('main', String)).items.filter((i) => i.kind === 'suspense').length, 0,
   )]);
+}
+
+console.log('\n=== J4 — A spend reported from a box link waits on To do, and is recorded or refused ===');
+{
+  __reset();
+  __seed('imprest_floats', [{ $id: 'bx', venue_id: 'main', name: 'Bar petty cash', module: 'bar', fixed_amount: 50000, active: true, sort: 0 }]);
+  const token = await makeBoxLink('bx', 'u-admin');
+  const box = (__all('imprest_floats') as any[])[0];
+  results.push(['J4 only the hash of the link is kept', ok('hash', [box.link_hash === await boxTokenHash(token), box.link_hash.includes(token)], [true, false])]);
+  __seed('box_reports', [
+    { $id: 'r1', venue_id: 'main', float_id: 'bx', module: 'bar', status: 'waiting', payee: 'A Drinks Depot', supplier_id: 's1', total: 21000, reported_by: 'Esi Test', bought_on: '2026-12-01',
+      lines: JSON.stringify([{ ingredient_id: 'club', name: 'Club beer', unit: 'bottle', buy_key: 'pack', qty: 2, unit_price: 9600, total: 19200 }, { ingredient_id: 'lime', name: 'Limes', unit: 'each', buy_key: 'unit', qty: 12, unit_price: 150, total: 1800 }]) },
+    { $id: 'r2', venue_id: 'main', float_id: 'bx', module: 'bar', status: 'waiting', payee: 'Taxi rank', total: 3000, reported_by: 'Esi Test', lines: '[]' },
+  ]);
+  const rows = (await loadWaiting('main', String)).items.filter((i) => i.kind === 'box_report');
+  results.push(['J4 each report is a row on To do, worth its total', ok('rows', rows.map((r) => [r.title, r.value]), [
+    ['Bar petty cash: 2 items from A Drinks Depot', 21000], ['Bar petty cash: a spend from Taxi rank', 3000],
+  ])]);
+  await markBoxReportRecorded('r1', 'u-mgr', 'exp-9');
+  await refuseBoxReport('r2', 'u-mgr', 'No receipt and nobody remembers it');
+  const after = __all('box_reports') as any[];
+  results.push(['J4 recorded and refused, with who and why', ok('after', after.map((r) => [r.status, r.expense_id ?? '', r.decided_note ?? '']), [
+    ['recorded', 'exp-9', ''], ['refused', '', 'No receipt and nobody remembers it'],
+  ])]);
+  results.push(['J4 and To do is clear', ok('rows', (await loadWaiting('main', String)).items.filter((i) => i.kind === 'box_report').length, 0)]);
 }
 
 console.log('\n=== J2 — Count differences on: the count takes effect, and the server charges it, not final ===');

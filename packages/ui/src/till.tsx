@@ -72,7 +72,7 @@ const CANNOT_STORE_SOURCE =
  * which screen it was entered from.
  */
 export function ExpenseModal({
-  module, venueId, shiftId, settings, userId, expense, askPaidFrom = true, fromFloatId, desk = 'till', receive = false, bill = false, forOrder, onClose, onDone,
+  module, venueId, shiftId, settings, userId, expense, askPaidFrom = true, fromFloatId, desk = 'till', receive = false, bill = false, forOrder, fromReport, onClose, onDone,
 }: {
   module: Module;
   venueId: string;
@@ -148,6 +148,21 @@ export function ExpenseModal({
    * it is due. See owed-spends.ts.
    */
   bill?: boolean;
+  /**
+   * Opened from a spend the box holder reported from their link: the form
+   * fills in with what they sent, the manager checks it, and saving records
+   * it the one way every spend is recorded, approved, since checking it is
+   * the approval. `onSaved` marks the report recorded. See box-links.ts.
+   */
+  fromReport?: {
+    supplierId?: string;
+    payee?: string;
+    lines: DraftLine[];
+    amountText: string;
+    note: string;
+    receiptFileId?: string;
+    onSaved: (expenseId: string) => Promise<void>;
+  };
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
@@ -273,7 +288,7 @@ export function ExpenseModal({
   const store = typeof window === 'undefined' ? null : window.localStorage;
 
   useEffect(() => {
-    if (editing) return;
+    if (editing || fromReport) return;
     const draft = readExpenseDraft(store, draftKey);
     if (!draft) return;
     if (draft.categoryKey) setCategoryKey(draft.categoryKey);
@@ -300,7 +315,7 @@ export function ExpenseModal({
    * has been sitting on all evening. Saving on close covers one of those.
    */
   useEffect(() => {
-    if (editing) return;
+    if (editing || fromReport) return;
     saveExpenseDraft(store, draftKey, {
       categoryKey, methodId, amountText, paidToKind, supplierId, staffId,
       payee, noteText, fromDrawer, lines,
@@ -410,6 +425,30 @@ export function ExpenseModal({
     pickOrder(forOrder);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [forOrder, usedForOrder, loaded, orders]);
+
+  /*
+    Opened from a box holder's report: what they sent, once the suppliers and
+    items are in, so the vendor lands on the right one rather than as a name.
+  */
+  const [usedReport, setUsedReport] = useState(false);
+  useEffect(() => {
+    if (!fromReport || usedReport || !loaded) return;
+    setUsedReport(true);
+    if (fromReport.supplierId && suppliers.some((x) => x.$id === fromReport.supplierId)) {
+      setPaidToKind('supplier');
+      setSupplierId(fromReport.supplierId);
+    } else if (fromReport.payee) {
+      setPaidToKind('other');
+      setPayee(fromReport.payee);
+    }
+    if (fromReport.lines.length) setLines([...fromReport.lines, { ingredientId: '', qtyText: '', totalText: '' }]);
+    // As picking the item would: rice is always Supplies. See pickIngredient.
+    const first = ingredients.find((i) => i.$id === fromReport.lines[0]?.ingredientId);
+    if (first?.expense_category_key) setCategoryKey(first.expense_category_key);
+    if (fromReport.amountText) setAmountText(fromReport.amountText);
+    setNoteText(fromReport.note);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromReport, usedReport, loaded]);
 
   useEffect(() => {
     (async () => {
@@ -833,9 +872,11 @@ export function ExpenseModal({
         shift_id: shiftId,
         ...fields,
         // The float holder's own photo, sent with the order, when none was taken here.
-        receipt_file_id: receiptFileId || floatOrder?.receipt_file_id || '',
+        receipt_file_id: receiptFileId || floatOrder?.receipt_file_id || fromReport?.receiptFileId || '',
         created_by: userId,
-        approval_status: 'pending',
+        // A manager checking a box holder's report is the approval.
+        approval_status: fromReport ? 'approved' : 'pending',
+        ...(fromReport ? { approved_by: userId } : {}),
       });
       const expense = { $id: expenseId };
       const lostSource = dropped.includes('from_takings');
@@ -1001,6 +1042,9 @@ export function ExpenseModal({
 
       // Saved for real, so the unfinished copy has nothing left to protect.
       clearExpenseDraft(store, draftKey);
+
+      // The report it came from is recorded now. Best effort: the spend is the record.
+      if (fromReport) await fromReport.onSaved(expenseId).catch(() => undefined);
 
       const into = places.length > 1 ? places.find((p) => p.$id === placeId)?.name : '';
       onDone(

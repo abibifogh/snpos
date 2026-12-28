@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Badge, Button, Card, Empty, Input, Modal, Notice, Segmented, Spinner, useToast, InfoTip } from '@snpos/ui';
+import { Badge, Button, Card, Empty, Input, Modal, Notice, Segmented, Spinner, useToast, InfoTip, ExpenseModal } from '@snpos/ui';
 import { humanError } from '../lib';
 import {
   
@@ -10,10 +10,11 @@ import {
   loadReview, offWords, countDifferencesHtml, openPrintable,
   openBookingChanges, decideBookingChange, CHANGE_KIND_WORDS,
   pendingGroupBookings, bookingStatusWords, markCleanSeen, canOrderStock, loadStockRequest, orderFromRequest,
-  loadFeatures, featureConfig, loadLocations, canOpen } from '@snpos/core';
+  loadFeatures, featureConfig, loadLocations, canOpen,
+  loadBoxReport, readReportLines, spendFillFromReport, reportSpendNote, markBoxReportRecorded, refuseBoxReport, loadFloats } from '@snpos/core';
 import type {
   WaitingItem, WaitingKind, WaitingSpend, WaitingTabShift, TabOrder, Review, ReviewLine, BookingChangeDoc, GroupBookingDoc,
-  StockLocation,
+  StockLocation, BoxReportDoc, Module, Settings,
 } from '@snpos/core';
 import { useSession, useMoney } from '../session';
 import { ChargeLineModal } from '../components/ChargeLine';
@@ -23,7 +24,7 @@ import { HubTabs, HubTitle } from '../components/Hub';
 import { TraceModal } from '../components/Suspense';
 
 type Show = WaitingKind | 'all';
-const SHOWS: Show[] = ['all', 'count', 'spend', 'shelf', 'tab', 'order', 'clean', 'stock', 'suspense'];
+const SHOWS: Show[] = ['all', 'count', 'spend', 'shelf', 'tab', 'order', 'clean', 'stock', 'suspense', 'box_report'];
 
 /**
  * Everything waiting for somebody senior, and the buttons to decide it.
@@ -97,6 +98,33 @@ export function WaitingPage() {
 
   /** A stock request opened from "Not now", with the reason box up. */
   const [declineFirst, setDeclineFirst] = useState(false);
+
+  /**
+   * A box holder's report being checked on the spend form, with the box's
+   * name for the note. See box-links.ts.
+   */
+  const [recording, setRecording] = useState<{ report: BoxReportDoc; boxName: string } | null>(null);
+  const openReport = async (item: WaitingItem) => {
+    if (item.ref.kind !== 'box_report') return;
+    setError(null);
+    try {
+      const [report, boxes] = await Promise.all([loadBoxReport(item.ref.reportId), loadFloats('main')]);
+      if (report.status !== 'waiting') { toast('That report has already been dealt with.'); await load(); return; }
+      setRecording({ report, boxName: boxes.find((b) => b.$id === report.float_id)?.name ?? 'petty cash' });
+    } catch (e) {
+      setError(humanError(e));
+    }
+  };
+  const refuseReport = (item: WaitingItem) => {
+    if (item.ref.kind !== 'box_report') return;
+    const reportId = item.ref.reportId;
+    const why = window.prompt('Why is it refused? Whoever sent it sees this on their link.');
+    if (why === null) return;
+    void run(item, async () => {
+      await refuseBoxReport(reportId, userId, why);
+      return 'Refused. Nothing was recorded, and the holder can see why on their link.';
+    });
+  };
 
   /** A Suspense item being traced, and the places it could have come from. See Suspense.tsx. */
   const [tracing, setTracing] = useState<WaitingItem | null>(null);
@@ -510,11 +538,12 @@ export function WaitingPage() {
                   // Stock asked for is decided by whoever may order stock: making orders is theirs.
                   const may = item.kind === 'stock' ? canOrderStock(profile, settings)
                     : item.kind === 'suspense' ? canOpen('locations', profile, settings)
+                    : item.kind === 'box_report' ? true
                       : item.kind === 'spend' || item.kind === 'order' || item.kind === 'clean' ? true : isAdmin;
                   const open = openId === item.id;
                   // A tab has its own screen already, and there are no lines
                   // behind it to read.
-                  const hasLines = item.kind !== 'tab' && item.kind !== 'clean' && item.kind !== 'suspense';
+                  const hasLines = item.kind !== 'tab' && item.kind !== 'clean' && item.kind !== 'suspense' && item.kind !== 'box_report';
                   return (
                     <Fragment key={item.id}>
                     <tr>
@@ -566,7 +595,13 @@ export function WaitingPage() {
                       </td>
                       <td className="num">{item.value > 0 ? money(item.value) : '—'}</td>
                       <td className="num" style={{ whiteSpace: 'nowrap' }}>
-                        {item.ref.kind === 'suspense' ? (
+                        {item.ref.kind === 'box_report' ? (
+                          <>
+                            <Button size="sm" variant="primary" onClick={() => void openReport(item)}>Check and record</Button>
+                            {' '}
+                            <Button size="sm" variant="ghost" disabled={busy === item.id} onClick={() => refuseReport(item)}>Refuse</Button>
+                          </>
+                        ) : item.ref.kind === 'suspense' ? (
                           may ? (
                             <Button size="sm" variant="primary" onClick={() => setTracing(item)}>
                               {item.ref.level < 0 ? 'Trace it' : 'Send it back'}
@@ -638,6 +673,34 @@ export function WaitingPage() {
           </div>
         )}
       </Card>
+
+      {recording && (() => {
+        const { report, boxName } = recording;
+        const decimals = (settings as Settings | null)?.currency_decimals ?? 2;
+        const fill = spendFillFromReport(readReportLines(report.lines), decimals);
+        return (
+          <ExpenseModal
+            module={(report.module || 'kitchen') as Module}
+            venueId="main"
+            shiftId=""
+            settings={settings as Settings}
+            userId={userId}
+            askPaidFrom={false}
+            fromFloatId={report.float_id}
+            fromReport={{
+              supplierId: report.supplier_id,
+              payee: report.payee,
+              lines: fill.lines,
+              amountText: fill.amountText,
+              note: reportSpendNote({ reportedBy: report.reported_by, boxName, boughtOn: report.bought_on, note: report.note, others: fill.others }),
+              receiptFileId: report.receipt_file_id,
+              onSaved: (expenseId) => markBoxReportRecorded(report.$id, userId, expenseId),
+            }}
+            onClose={() => setRecording(null)}
+            onDone={(m) => { setRecording(null); toast(m); void load(); }}
+          />
+        );
+      })()}
 
       {tracing && tracing.ref.kind === 'suspense' && (
         <TraceModal

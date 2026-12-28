@@ -1,0 +1,74 @@
+/** A petty cash box's link: the holder's report, on the page and on the server. Made-up names. */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  reportLines, reportTotal, reportProblem, reportLineTotal, spendFillFromReport, reportSpendNote, boxLinkUrl,
+  tokenFromPath, boxReportWords, moneyFromText,
+} from '../box-links.ts';
+import type { BoxReportLine } from '../box-links.ts';
+import { reportProblem as serverProblem, lineTotal as serverLineTotal } from '../../../../functions/notify/src/box-links.js';
+
+const items = [
+  { $id: 'tonic', name: 'Tonic water', unit: 'bottle' },
+  { $id: 'lime', name: 'Limes', unit: 'each' },
+];
+
+test('lines from what was typed: totals work themselves out', () => {
+  const lines = reportLines([
+    { ingredientId: 'tonic', qtyText: '2', unitPriceText: '96', buyKey: 'pack' },
+    { ingredientId: 'lime', qtyText: '10', unitPriceText: '1.50' },
+    { ingredientId: '', qtyText: '', unitPriceText: '' },
+  ], items, 2);
+  assert.deepEqual(lines.map((l) => [l.name, l.buy_key, l.qty, l.unit_price, l.total]), [
+    ['Tonic water', 'pack', 2, 9600, 19200],
+    ['Limes', 'unit', 10, 150, 1500],
+  ]);
+  assert.equal(reportTotal(lines), 20700);
+  assert.equal(moneyFromText('1,250.5'), 125050);
+  assert.equal(moneyFromText('abc'), null);
+});
+
+const good: BoxReportLine[] = [{ ingredient_id: 'tonic', name: 'Tonic water', unit: 'bottle', buy_key: 'unit', qty: 2, unit_price: 100, total: 200 }];
+const taxi: BoxReportLine = { ingredient_id: '', name: 'Taxi', unit: '', buy_key: 'unit', qty: 1, unit_price: 500, total: 500 };
+
+test('the vendor is required, the receipt is not, and the page agrees with the server', () => {
+  const cases: [Parameters<typeof reportProblem>[0], RegExp | null][] = [
+    [{ reportedBy: 'Esi', supplierId: 's1', lines: good }, null],
+    [{ reportedBy: 'Esi', payee: 'Makola market', lines: good }, null],
+    [{ reportedBy: 'Esi', lines: good }, /vendor/],
+    [{ reportedBy: '', supplierId: 's1', lines: good }, /who you are/],
+    [{ reportedBy: 'Esi', supplierId: 's1', lines: [] }, /what you bought/],
+    [{ reportedBy: 'Esi', supplierId: 's1', lines: [{ ...good[0], unit_price: 0, total: 0 }] }, /cost/],
+    [{ reportedBy: 'Esi', supplierId: 's1', lines: [...good, taxi] }, /report of their own/],
+    [{ reportedBy: 'Esi', supplierId: 's1', lines: [taxi] }, null],
+    [{ reportedBy: 'Esi', supplierId: 's1', lines: [...good, ...good] }, /Each item once/],
+    [{ reportedBy: 'Esi', supplierId: 's1', boughtOn: '2026-12-09', lines: good }, /future/],
+  ];
+  for (const [input, want] of cases) {
+    const page = reportProblem(input, '2026-12-08');
+    const server = serverProblem(input, '2026-12-08');
+    if (want) assert.match(page ?? '', want); else assert.equal(page, null);
+    assert.equal(server, page, 'the server says what the page says');
+  }
+  assert.equal(reportLineTotal(3, 333.4), serverLineTotal(3, 333.4));
+});
+
+test('recorded: the spend form fills in from the report', () => {
+  const fill = spendFillFromReport([{ ...good[0], buy_key: 'pack', total: 19200, qty: 2 }], 2);
+  assert.deepEqual(fill.lines, [{ ingredientId: 'tonic', qtyText: '2', totalText: '192.00', buyKey: 'pack' }]);
+  assert.equal(fill.amountText, '', 'the lines add up on the form');
+  const others = spendFillFromReport([taxi], 2);
+  assert.deepEqual([others.lines, others.amountText, others.others], [[], '5.00', ['1 × Taxi at 5.00']]);
+  assert.match(reportSpendNote({ reportedBy: 'Esi', boxName: 'Bar petty cash', boughtOn: '2026-12-01', others: others.others }),
+    /^Reported by Esi from the Bar petty cash link, bought 2026-12-01 · 1 × Taxi at 5.00$/);
+});
+
+test('the link, and finding the token in it again', () => {
+  const url = boxLinkUrl('https://pos.example.test/admin/#/imprest', 'abc_DEF-123');
+  assert.equal(url, 'https://pos.example.test/admin/#/box/abc_DEF-123');
+  assert.equal(tokenFromPath('/box/abc_DEF-123'), 'abc_DEF-123');
+  assert.equal(tokenFromPath('/imprest'), null);
+  const w = boxReportWords({ boxName: 'Bar petty cash', vendor: 'A Drinks Depot', reportedBy: 'Esi', lines: good, hasReceipt: false });
+  assert.equal(w.title, 'Bar petty cash: Tonic water from A Drinks Depot');
+  assert.match(w.detail, /no receipt/);
+});

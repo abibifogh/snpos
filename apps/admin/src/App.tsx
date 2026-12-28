@@ -1,9 +1,10 @@
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Spinner, Notice } from '@snpos/ui';
-import { canOpen, opensPage, catalogueSides, unavailableWords, NAV_MERGES, navFor } from '@snpos/core';
+import { canOpen, opensPage, catalogueSides, unavailableWords, NAV_MERGES, navFor, tokenFromPath } from '@snpos/core';
 import type { ReactElement } from 'react';
 import { useSession } from './session';
 import { Login } from './pages/Login';
+import { BoxReportPage } from './pages/BoxReport';
 import { Shell } from './Shell';
 import { AccountPage } from './pages/Account';
 import { HelpPage } from './pages/Help';
@@ -21,6 +22,13 @@ import {
 
 export function App() {
   const { user, profile, settings, loading } = useSession();
+  /*
+    A petty cash box's link: answered for anybody holding it, signed in or
+    not, before the sign-in screen. The page only talks to the server, which
+    checks the link. See BoxReport.tsx.
+  */
+  const boxToken = tokenFromPath(useLocation().pathname);
+  if (boxToken) return <BoxReportPage token={boxToken} />;
 
   if (loading) {
     return (
