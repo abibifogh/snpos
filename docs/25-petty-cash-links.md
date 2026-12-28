@@ -12,17 +12,23 @@ This is exactly what happens when a spend is typed at the till. The manager can 
 
 ## Making a link
 
-On **Petty cash**, open a box. Whoever may fund boxes (an admin, or someone given that permission) sees **Link for reporting spends**:
+On **Petty cash**, open a box. Whoever may fund boxes sees **Link for reporting spends**:
 
-- **Make a link.** The link is shown once, with **Copy** and **Share on WhatsApp** buttons. Only its SHA-256 hash is kept on the box (`link_hash`). Every member of staff can read the boxes, but none of them can rebuild the link from the hash.
-- **Make a new link.** This replaces the old one, which stops working.
+- **Make a link.** The end of the link is suggested as the first four letters of the box's name and two numbers, for example `…/#/box/barp42` for *Bar petty cash*. It can be edited before saving:
+  - letters, numbers and hyphens, 4 to 40 of them;
+  - capitals make no difference;
+  - no two boxes can share one.
+- **Saved.** The link stays on the box (`link_code`, with its SHA-256 in `link_hash`, which is what the server looks the box up by). It can be copied, or shared on WhatsApp, at any time.
+- **Change the link.** The old one stops working.
 - **Switch it off.** Anyone holding the link is told it no longer works.
+
+A short link is easy to share and also easy to guess. A guess can only send a report for a manager to check, but it can see what is left in the box. Make the link longer if that matters. The panel says so when the link is being made.
 
 The panel also shows how many reports from the box are waiting, and links to To do.
 
 ## What the holder sees
 
-The address is `<admin app>/#/box/<token>`. It is answered before the sign-in screen (see `App.tsx`), and the page only talks to the server.
+The address is `<admin app>/#/box/<code>`. It is answered before the sign-in screen (see `App.tsx`), and the page only talks to the server.
 
 - **The box.** Its name, and what is in it after the reports still waiting.
 - **Your name.** Remembered on that phone.
@@ -41,7 +47,7 @@ A box that serves every side asks which side the spend was for.
 
 ## The server
 
-Two paths on the notify function, in `functions/notify/src/box-links.js`. Both take `POST` with a JSON body naming the `token`.
+Two paths on the notify function, in `functions/notify/src/box-links.js`. Both take `POST` with a JSON body naming the link's code as `token`.
 
 - **`/box/open`** returns:
   - the box;
@@ -55,7 +61,7 @@ Two paths on the notify function, in `functions/notify/src/box-links.js`. Both t
   - **Pressed twice:** the same box, vendor and total within two minutes is treated as the same report.
   - **The receipt**, when there is one, goes into the receipts bucket. It is readable by managers and admins only.
 
-**The token is checked first.** A token that is missing, too short, unknown, or belongs to a box that has been switched off gets 404, *This link no longer works*, before anything else is read. The page calls the function through Appwrite as a guest. The notify function already takes executions from `any`, for the group hub's sign-in hand-off.
+**The code is checked first.** A code that is missing, too short, unknown, or belongs to a box that has been switched off gets 404, *This link no longer works*, before anything else is read. The page calls the function through Appwrite as a guest. The notify function already takes executions from `any`, for the group hub's sign-in hand-off.
 
 ## On To do
 
@@ -75,7 +81,7 @@ Each waiting report is a row under **Petty cash reported**, worth its total.
 
 **Run Provision Appwrite.** It adds:
 
-- `link_hash`, `link_made_at` and `link_made_by` on `imprest_floats`, with an index on `link_hash`;
+- `link_code`, `link_hash`, `link_made_at` and `link_made_by` on `imprest_floats`, with an index on `link_hash`;
 - the `box_reports` collection, which managers and admins can read and only the server can create.
 
 Until Provision has run, *Make a link* says the database needs it.

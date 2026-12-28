@@ -1,4 +1,5 @@
 import { db, DB_ID, Query, listAll, saveDropping } from './client';
+import { boxCodeProblem, normalBoxCode } from './box-links';
 import type { BoxReportStatus } from './box-links';
 import type { Doc } from './types';
 
@@ -30,38 +31,44 @@ export interface BoxReportDoc extends Doc {
 
 const hex = (buf: ArrayBuffer): string => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-/** A long random token, safe in an address. */
-export function newBoxToken(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** SHA-256 of a code, in hex, however it was capitalised: what the server looks for. */
+export async function boxTokenHash(code: string): Promise<string> {
+  return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalBoxCode(code))));
 }
 
-/** SHA-256 of the token, in hex: what the box keeps, and what the server looks for. */
-export async function boxTokenHash(token: string): Promise<string> {
-  return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
+/** The codes the other boxes use, for suggesting one nobody has. */
+export async function takenBoxCodes(exceptBoxId?: string): Promise<Set<string>> {
+  const boxes = await listAll<{ $id: string; link_code?: string }>('imprest_floats').catch(() => []);
+  return new Set(boxes.filter((b) => b.$id !== exceptBoxId && b.link_code).map((b) => normalBoxCode(b.link_code as string)));
 }
 
 /**
- * Give a box a new link. The old one, if any, stops working. Returns the
- * token, to be shown once: only its hash is kept.
+ * Give a box its link, with this code. The old link, if any, stops working.
+ * Refused when the code is not usable or another box has it.
  */
-export async function makeBoxLink(boxId: string, userId: string): Promise<string> {
-  const token = newBoxToken();
+export async function makeBoxLink(boxId: string, userId: string, code: string): Promise<string> {
+  const problem = boxCodeProblem(code);
+  if (problem) throw new Error(problem);
+  const c = normalBoxCode(code);
+  const hash = await boxTokenHash(c);
+  const clash = (await listAll<{ $id: string }>('imprest_floats', [Query.equal('link_hash', hash)]).catch(() => []))
+    .some((b) => b.$id !== boxId);
+  if (clash) throw new Error('Another box already uses that link. Choose another.');
   const { dropped } = await saveDropping('imprest_floats', boxId, {
-    link_hash: await boxTokenHash(token),
+    link_code: c,
+    link_hash: hash,
     link_made_at: new Date().toISOString(),
     link_made_by: userId,
   });
   if (dropped.includes('link_hash')) {
     throw new Error('The database has not been set up for box links yet. Run Provision Appwrite, then try again.');
   }
-  return token;
+  return c;
 }
 
 /** Switch a box's link off. Anybody holding it is told it no longer works. */
 export async function clearBoxLink(boxId: string): Promise<void> {
-  await saveDropping('imprest_floats', boxId, { link_hash: '', link_made_at: null, link_made_by: '' });
+  await saveDropping('imprest_floats', boxId, { link_code: '', link_hash: '', link_made_at: null, link_made_by: '' });
 }
 
 /** Reports waiting for a manager, oldest first. Nothing, rather than an error, before Provision. */

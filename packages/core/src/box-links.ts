@@ -10,11 +10,13 @@
  * items on the shelf, takes the money out of the box and writes the books,
  * exactly as a spend typed at the till does.
  *
- * The link is a long random token. Only its SHA-256 is kept on the box, so
- * the link is shown once, to the admin who makes it, and a new one replaces
- * the old. The server (functions/notify/src/box-links.js) finds the box by
- * that hash and checks every report against the same rules as below; a
- * parity test holds the two together.
+ * The link ends in a short code, suggested as the first four letters of the
+ * box's name and two numbers (barp42) and editable before it is saved. The
+ * box keeps the code, so the link can be copied again, and its SHA-256, which
+ * is what the server (functions/notify/src/box-links.js) finds the box by.
+ * Changing the code replaces the link; the old one stops working. The server
+ * checks every report against the same rules as below; a parity test holds
+ * the two together.
  *
  * Pure. Imports nothing at runtime.
  */
@@ -28,9 +30,42 @@ export function boxLinkUrl(appUrl: string, token: string): string {
   return `${base}/#${BOX_LINK_ROUTE}${token}`;
 }
 
+/**
+ * A link's code: what follows /box/ in the address. Short, so it can be read
+ * out or typed: letters, numbers and hyphens, 4 to 40 of them, and the same
+ * however it is capitalised.
+ */
+export const normalBoxCode = (code: string): string => String(code ?? '').trim().toLowerCase();
+
+/** Why a code cannot be used, or null. */
+export function boxCodeProblem(code: string): string | null {
+  const c = normalBoxCode(code);
+  if (c.length < 4) return 'At least 4 letters or numbers.';
+  if (c.length > 40) return 'At most 40 letters or numbers.';
+  if (!/^[a-z0-9-]+$/.test(c)) return 'Only letters, numbers and hyphens.';
+  return null;
+}
+
+/**
+ * The code suggested for a box: the first four letters of its name and two
+ * numbers, such as barp42 for Bar petty cash. A name with fewer than four
+ * letters is made up with "box". Never one already taken.
+ */
+export function suggestBoxCode(name: string, taken: Set<string>, random: () => number = Math.random): string {
+  const letters = (String(name ?? '').toLowerCase().normalize('NFKD').replace(/[^a-z]/g, '') + 'boxx').slice(0, 4);
+  for (let i = 0; i < 200; i += 1) {
+    const code = `${letters}${String(Math.floor(random() * 100)).padStart(2, '0')}`;
+    if (!taken.has(code)) return code;
+  }
+  // Every two-number ending taken: three numbers.
+  for (let n = 100; n < 1000; n += 1) if (!taken.has(`${letters}${n}`)) return `${letters}${n}`;
+  return `${letters}${Date.now() % 100000}`;
+}
+
 /** The token in an address the admin app was opened on, or null. */
 export function tokenFromPath(path: string): string | null {
-  return path.startsWith(BOX_LINK_ROUTE) ? path.slice(BOX_LINK_ROUTE.length).split(/[/?]/)[0] || null : null;
+  const code = path.startsWith(BOX_LINK_ROUTE) ? path.slice(BOX_LINK_ROUTE.length).split(/[/?]/)[0] : '';
+  return code ? decodeURIComponent(code) : null;
 }
 
 /** At most this many lines on one report. */

@@ -438,9 +438,13 @@ console.log('\n=== J4 — A spend reported from a box link waits on To do, and i
 {
   __reset();
   __seed('imprest_floats', [{ $id: 'bx', venue_id: 'main', name: 'Bar petty cash', module: 'bar', fixed_amount: 50000, active: true, sort: 0 }]);
-  const token = await makeBoxLink('bx', 'u-admin');
+  const code = await makeBoxLink('bx', 'u-admin', 'BarP42');
   const box = (__all('imprest_floats') as any[])[0];
-  results.push(['J4 only the hash of the link is kept', ok('hash', [box.link_hash === await boxTokenHash(token), box.link_hash.includes(token)], [true, false])]);
+  results.push(['J4 the link keeps its code, and the hash the server looks for', ok('code / hash', [code, box.link_code, box.link_hash === await boxTokenHash('barp42')], ['barp42', 'barp42', true])]);
+  __seed('imprest_floats', [{ $id: 'bx2', venue_id: 'main', name: 'Kitchen petty cash', module: 'kitchen', fixed_amount: 30000, active: true, sort: 1 }]);
+  let clash = '';
+  await makeBoxLink('bx2', 'u-admin', 'barp42').catch((e: Error) => { clash = e.message; });
+  results.push(['J4 two boxes cannot share a link', ok('refused', /Another box/.test(clash), true)]);
   __seed('box_reports', [
     { $id: 'r1', venue_id: 'main', float_id: 'bx', module: 'bar', status: 'waiting', payee: 'A Drinks Depot', supplier_id: 's1', total: 21000, reported_by: 'Esi Test', bought_on: '2026-12-01',
       lines: JSON.stringify([{ ingredient_id: 'club', name: 'Club beer', unit: 'bottle', buy_key: 'pack', qty: 2, unit_price: 9600, total: 19200 }, { ingredient_id: 'lime', name: 'Limes', unit: 'each', buy_key: 'unit', qty: 12, unit_price: 150, total: 1800 }]) },

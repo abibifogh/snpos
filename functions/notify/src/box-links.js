@@ -7,11 +7,12 @@
  *   POST /box/report   a spend: the vendor, each item with how many and what
  *                      one cost, a note, and a receipt photo if there is one
  *
- * THE LINK IS THE KEY. Each box can carry one: a long random token, of which
- * only the SHA-256 is kept on the box (link_hash). Every request names the
- * token in its body; the box is found by its hash, and a box that is switched
- * off, or whose link was replaced, answers that the link no longer works.
- * Nothing is read or written before that.
+ * THE LINK IS THE KEY. Each box can carry one, ending in a short code (barp42)
+ * whose SHA-256 is kept on the box (link_hash). Every request names the code
+ * in its body; the box is found by its hash, and a box that is switched off,
+ * or whose link was replaced, answers that the link no longer works. Nothing
+ * is read or written before that. A short code can be guessed, which is why a
+ * report only ever waits for a manager.
  *
  * NOTHING MOVES HERE. A report is written to box_reports, waiting. A manager
  * checks it on To do and records it through the ordinary spend form, which
@@ -34,7 +35,8 @@ const NO_LINK = 'This link no longer works. Ask whoever looks after petty cash f
 const fail = (message, status) => Object.assign(new Error(message), { status });
 const clip = (v, n) => String(v ?? '').trim().slice(0, n);
 
-export const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
+/** SHA-256 of a link's code, however it was capitalised. Mirrors boxTokenHash in core. */
+export const hashToken = (token) => createHash('sha256').update(String(token ?? '').trim().toLowerCase()).digest('hex');
 
 /** What a line comes to. Mirrors lineTotal in core/box-links.ts. */
 export const lineTotal = (qty, unitPrice) =>
@@ -77,10 +79,10 @@ async function listAll(ctx, table, queries = []) {
   return out;
 }
 
-/** The box a token opens, or a 404. A token that is too short is never looked up. */
+/** The box a link's code opens, or a 404. A code that cannot be one is never looked up. */
 export async function boxForToken(ctx, token) {
-  const t = String(token || '');
-  if (t.length < 24 || t.length > 200) throw fail(NO_LINK, 404);
+  const t = String(token || '').trim().toLowerCase();
+  if (t.length < 4 || t.length > 200 || !/^[a-z0-9_-]+$/.test(t)) throw fail(NO_LINK, 404);
   const rows = await listAll(ctx, 'imprest_floats', [ctx.Query.equal('link_hash', hashToken(t))]).catch(() => []);
   const box = rows.find((b) => b.link_hash === hashToken(t) && b.active !== false);
   if (!box) throw fail(NO_LINK, 404);
