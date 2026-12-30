@@ -6,7 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleBoxLinks, hashToken, reportProblem, lineTotal } from './src/box-links.js';
+import { handleBoxLinks, hashToken, reportProblem, lineTotal, editProblem } from './src/box-links.js';
 
 const TOKEN = 'a-long-random-token-for-the-bar-box-0001';
 const Query = {
@@ -46,9 +46,11 @@ function world() {
       for (const q of queries) if (q.field) rows = rows.filter((r) => (Array.isArray(q.value) ? q.value.includes(r[q.field]) : r[q.field] === q.value));
       return { documents: rows, total: rows.length };
     },
-    async getDocument(_d, table) {
+    async getDocument(_d, table, id) {
       if (table === 'settings') return { currency_symbol: 'GH₵', currency_decimals: 2, restaurant_name: 'Test Bistro' };
-      throw new Error('Document not found');
+      const row = (tables[table] || []).find((r) => r.$id === id);
+      if (!row) throw new Error('Document not found');
+      return row;
     },
     async createDocument(_d, table, id, data) {
       const row = { $id: id === 'unique()' ? `u${(n += 1)}` : id, $createdAt: new Date().toISOString(), ...data };
@@ -185,4 +187,51 @@ test('the rules both ends share', () => {
   assert.match(reportProblem({ reportedBy: 'Esi', supplierId: 's1', lines: [...lines, ...lines] }, '2026-12-01'), /Each item once/);
   assert.match(reportProblem({ reportedBy: 'Esi', supplierId: 's1', lines: [{ ...lines[0], unit_price: 0 }] }, '2026-12-01'), /cost/);
   assert.equal(lineTotal(3, 333.4), 1000);
+});
+
+test('a change to a sent spend waits for an admin, with its documents, and moves nothing', async () => {
+  const w = world();
+  await call(w, '/box/report', report());
+  const kept = w.tables.box_reports[0];
+  const spendBefore = { ...w.tables.shift_expenses[0] };
+  const levelsBefore = JSON.stringify(w.tables.stock_levels);
+  const change = {
+    token: TOKEN, reportId: kept.$id, reportedBy: 'Esi Test', supplierId: 's1', boughtOn: '2026-12-01',
+    lines: [
+      { ingredient_id: 'tonic', qty: 2, unit_price: 9600, buy_key: 'pack' },
+      { ingredient_id: 'lime', qty: 8, unit_price: 150 },
+    ],
+    reason: 'The receipt says 8 limes, not 10',
+    files: [{ mime: 'image/jpeg', data: Buffer.from('a').toString('base64') }, { mime: 'application/pdf', data: Buffer.from('b').toString('base64') }],
+  };
+  const r = await call(w, '/box/edit', change);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.total, 19200 + 1200);
+  assert.equal(r.body.files, 2);
+  const after = w.tables.box_reports[0];
+  assert.equal(after.edit_status, 'waiting');
+  const edit = JSON.parse(after.edit_json);
+  assert.deepEqual([edit.reason, edit.total, edit.files.length, edit.lines[1].qty], ['The receipt says 8 limes, not 10', 20400, 2, 8]);
+  assert.deepEqual(w.tables.shift_expenses[0], spendBefore, 'the spend stands as recorded');
+  assert.equal(JSON.stringify(w.tables.stock_levels), levelsBefore, 'the shelf has not moved');
+  assert.equal(after.total, 20700, 'the report keeps what was recorded until it is approved');
+
+  const twice = await call(w, '/box/edit', change);
+  assert.equal(twice.status, 409, 'one change at a time');
+  assert.match(twice.body.error, /already waiting/);
+});
+
+test('a change must say why, change something, and be one of this box\'s spends', async () => {
+  const w = world();
+  await call(w, '/box/report', report());
+  const id = w.tables.box_reports[0].$id;
+  const base = { token: TOKEN, reportId: id, reportedBy: 'Esi Test', supplierId: 's1', boughtOn: '2026-12-01', lines: report().lines.map((l) => ({ ...l })) };
+  assert.match((await call(w, '/box/edit', { ...base, reason: '' })).body.error, /what changed/);
+  assert.match((await call(w, '/box/edit', { ...base, reason: 'Nothing really' })).body.error, /Nothing has changed/);
+  assert.equal((await call(w, '/box/edit', { ...base, reason: 'Adding the receipt', files: [{ mime: 'image/png', data: Buffer.from('p').toString('base64') }] })).status, 200, 'a document alone is a change');
+  assert.equal((await call(w, '/box/edit', { ...base, reportId: 'someone-elses', reason: 'Hello there' })).status, 404);
+  w.tables.box_reports[0].edit_status = 'refused';
+  w.tables.box_reports[0].status = 'refused';
+  assert.equal((await call(w, '/box/edit', { ...base, reason: 'Try again', lines: [{ ingredient_id: 'lime', qty: 1, unit_price: 100 }] })).status, 409, 'a refused spend is not changed');
+  assert.match(editProblem({ reportedBy: 'Esi', supplierId: 's1', lines: [{ ingredient_id: 'a', name: 'A', qty: 1, unit_price: 100, total: 100 }], reason: 'x' }, { supplierId: 's1', lines: [] }, '2026-12-01'), /what changed/);
 });

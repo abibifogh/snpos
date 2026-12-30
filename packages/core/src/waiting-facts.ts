@@ -19,8 +19,8 @@ import { atSellingPrice } from './waiting-lines';
 import { ordersWaiting } from './purchase-orders-store';
 import { loadAllSuspense } from './suspense-store';
 import { suspenseTodoWords } from './suspense';
-import { waitingBoxReports } from './box-links-store';
-import { boxReportWords, readReportLines } from './box-links';
+import { waitingBoxReports, waitingBoxEdits } from './box-links-store';
+import { boxReportWords, readReportLines, boxEditWords, readBoxEdit } from './box-links';
 import { loadFloats } from './imprest';
 
 /**
@@ -175,8 +175,29 @@ export async function loadWaiting(venueId: string, money: (minor: number) => str
     };
   });
 
+  /*
+    Changes a box holder asked for to a spend already sent: an admin approves
+    each, which corrects the spend, the box, the stock and the books, or
+    refuses it. Nothing moves until then. See applyBoxEdit.
+  */
+  const boxEdits = await waitingBoxEdits().catch(() => []);
+  const editBoxes = boxEdits.length && !boxes.length ? await loadFloats(venueId).catch(() => []) : boxes;
+  const editItems: WaitingItem[] = boxEdits.flatMap((r) => {
+    const edit = readBoxEdit(r.edit_json);
+    if (!edit) return [];
+    const w = boxEditWords({
+      boxName: editBoxes.find((b) => b.$id === r.float_id)?.name, vendor: r.payee, by: edit.by,
+      before: r.total || 0, after: edit.total, reason: edit.reason, files: edit.files.length, money,
+    });
+    return [{
+      id: `boxedit:${r.$id}`, kind: 'box_edit' as const, title: w.title, detail: w.detail,
+      at: edit.at || r.$updatedAt || '', value: Math.abs(edit.total - (r.total || 0)),
+      ref: { kind: 'box_edit' as const, reportId: r.$id },
+    }];
+  });
+
   return {
-    items: [...items, ...cleanItems, ...askItems, ...suspenseItems, ...boxItems],
+    items: [...items, ...cleanItems, ...askItems, ...suspenseItems, ...boxItems, ...editItems],
     names,
     spends: new Map(pendingSpends.map((s) => [s.$id, s])),
     tabShifts: new Map(tabShifts.map((s) => [s.$id, s])),

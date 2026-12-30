@@ -3,8 +3,9 @@ import { Functions, ExecutionMethod } from 'appwrite';
 import { Badge, Button, Card, Field, Input, Notice, Select, Spinner, Textarea } from '@snpos/ui';
 import {
   client, reportLines, reportTotal, reportProblem, reportLineTotal, moneyFromText, qtyFromText, REPORT_STATUS_WORDS,
+  editProblem, EDIT_STATUS_WORDS, EDIT_MAX_FILES,
 } from '@snpos/core';
-import type { ReportDraftLine, BoxReportStatus } from '@snpos/core';
+import type { ReportDraftLine, BoxReportStatus, BoxReportLine, BoxEditStatus } from '@snpos/core';
 
 /**
  * A petty cash box's link: the holder reports a spend from their phone.
@@ -31,7 +32,14 @@ interface Opened {
   business: string;
   items: { $id: string; name: string; unit: string; module: string; pack_size: number; pack_name: string }[];
   suppliers: { $id: string; name: string }[];
-  recent: { id: string; at: string; total: number; status: BoxReportStatus; vendor: string; note: string }[];
+  recent: Sent[];
+}
+
+/** A spend already sent, with what a change to it starts from. */
+interface Sent {
+  id: string; at: string; total: number; status: BoxReportStatus; vendor: string; note: string;
+  module: string; supplierId: string; payee: string; boughtOn: string; spendNote: string; lines: BoxReportLine[];
+  files: number; editStatus: BoxEditStatus | ''; editNote: string;
 }
 
 const OTHER = '__other__';
@@ -43,7 +51,7 @@ const today = () => {
 };
 
 /** One call to the server's box paths, as a guest. */
-async function call<T>(path: '/box/open' | '/box/report', body: Record<string, unknown>): Promise<T> {
+async function call<T>(path: '/box/open' | '/box/report' | '/box/edit', body: Record<string, unknown>): Promise<T> {
   const run = await new Functions(client).createExecution('notify', JSON.stringify(body), false, path, ExecutionMethod.POST, {
     'content-type': 'application/json',
   });
@@ -88,7 +96,11 @@ export function BoxReportPage({ token }: { token: string }) {
   const [receipt, setReceipt] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sent, setSent] = useState<{ total: number; recorded: boolean } | null>(null);
+  const [sent, setSent] = useState<{ total: number; recorded: boolean; edit?: boolean } | null>(null);
+  /** The spend being changed, when the form is changing one rather than reporting a new one. */
+  const [editing, setEditing] = useState<Sent | null>(null);
+  const [reason, setReason] = useState('');
+  const [docs, setDocs] = useState<File[]>([]);
 
   const load = async () => {
     setLoadError(null);
@@ -112,9 +124,44 @@ export function BoxReportPage({ token }: { token: string }) {
   const items = useMemo(() => (opened?.items ?? []).filter((i) => !side || i.module === side), [opened, side]);
   const sent_ = reportLines(lines, items, decimals);
   const total = reportTotal(sent_);
-  const problem = reportProblem({
+  const asSent = {
     reportedBy, boughtOn, supplierId: vendor && vendor !== OTHER ? vendor : '', payee: vendor === OTHER ? payee : '', lines: sent_,
-  }, today()) ?? (!side ? 'Choose which side it was for.' : null);
+  };
+  const problem = (editing
+    ? editProblem({ ...asSent, reason, files: docs.length }, {
+      supplierId: editing.supplierId, payee: editing.payee, boughtOn: editing.boughtOn, lines: editing.lines,
+    }, today())
+    : reportProblem(asSent, today())) ?? (!side ? 'Choose which side it was for.' : null);
+
+  const clearForm = () => {
+    setVendor(''); setPayee(''); setLines([blankLine()]); setNote(''); setReceipt(null); setBoughtOn(today());
+    setReason(''); setDocs([]); setEditing(null);
+  };
+
+  /** Change a spend already sent: the form fills in with it, and sending asks an admin. */
+  const startEditing = (r: Sent) => {
+    setEditing(r);
+    setSent(null);
+    setError(null);
+    if (r.module) setSide(r.module);
+    setVendor(r.supplierId || (r.payee ? OTHER : ''));
+    setPayee(r.supplierId ? '' : r.payee);
+    setBoughtOn(r.boughtOn || today());
+    setNote(r.spendNote || '');
+    setReason('');
+    setDocs([]);
+    setLines([
+      ...r.lines.map((l) => ({
+        ingredientId: l.ingredient_id,
+        name: l.ingredient_id ? undefined : l.name,
+        qtyText: String(l.qty),
+        unitPriceText: (l.unit_price / 10 ** decimals).toFixed(decimals),
+        buyKey: l.buy_key,
+      })),
+      blankLine(),
+    ]);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const setLine = (i: number, patch: Partial<ReportDraftLine>) =>
     setLines((all) => {
@@ -130,6 +177,27 @@ export function BoxReportPage({ token }: { token: string }) {
     setError(null);
     try {
       try { localStorage.setItem(nameKey, reportedBy.trim()); } catch { /* a convenience only */ }
+      if (editing) {
+        const files = (await Promise.all(docs.map((f) => receiptData(f).catch(() => null))))
+          .filter((f): f is { mime: string; data: string } => !!f);
+        const out = await call<{ total: number }>('/box/edit', {
+          token,
+          reportId: editing.id,
+          reportedBy: reportedBy.trim(),
+          boughtOn,
+          supplierId: vendor !== OTHER ? vendor : '',
+          payee: vendor === OTHER ? payee.trim() : '',
+          lines: sent_,
+          note: note.trim(),
+          reason: reason.trim(),
+          files,
+        });
+        setSent({ total: out.total, recorded: false, edit: true });
+        clearForm();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        await load();
+        return;
+      }
       const photo = receipt ? await receiptData(receipt).catch(() => null) : null;
       const out = await call<{ total: number; recorded?: boolean }>('/box/report', {
         token,
@@ -143,7 +211,8 @@ export function BoxReportPage({ token }: { token: string }) {
         ...(photo ? { receipt: photo } : {}),
       });
       setSent({ total: out.total, recorded: out.recorded !== false });
-      setVendor(''); setPayee(''); setLines([blankLine()]); setNote(''); setReceipt(null); setBoughtOn(today());
+      clearForm();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -174,18 +243,27 @@ export function BoxReportPage({ token }: { token: string }) {
 
       {sent !== null && (
         <Notice tone="ok">
-          {sent.recorded
+          {sent.edit
+            ? `Change sent: ${money(sent.total)}. Nothing changes until an admin approves it; you can see where it has got to below.`
+            : sent.recorded
             ? `Recorded: ${money(sent.total)} came out of the box, and what you bought is in stock.`
             : `Sent: ${money(sent.total)}. It could not be recorded just now, so a manager will record it. You can see where it has got to below.`}
         </Notice>
       )}
 
-      <Card title="Report a spend">
+      <Card title={editing ? 'Change a spend you sent' : 'Report a spend'}>
         <div style={{ display: 'grid', gap: '0.7rem' }}>
+          {editing && (
+            <Notice tone="info">
+              Changing the spend from {editing.vendor || 'a vendor'} on {new Date(editing.at).toLocaleDateString([], { day: 'numeric', month: 'short' })},
+              {' '}{money(editing.total)}. Nothing changes until an admin approves it.{' '}
+              <Button size="sm" variant="ghost" onClick={clearForm}>Cancel the change</Button>
+            </Notice>
+          )}
           <Field label="Your name">
             <Input aria-label="Your name" value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} autoComplete="name" />
           </Field>
-          {!opened.box.module && opened.sides.length > 1 && (
+          {!editing && !opened.box.module && opened.sides.length > 1 && (
             <Field label="For">
               <Select value={side} onChange={(e) => { setSide(e.target.value); setLines([blankLine()]); }}>
                 <option value="">Choose…</option>
@@ -278,15 +356,33 @@ export function BoxReportPage({ token }: { token: string }) {
           <Field label="Note (optional)">
             <Textarea aria-label="Note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
           </Field>
-          <Field label="Receipt photo (optional)">
-            <input aria-label="Receipt" type="file" accept="image/*,application/pdf" onChange={(e) => setReceipt(e.target.files?.[0] ?? null)} />
-          </Field>
+          {editing ? (
+            <>
+              <Field label="What changed, and why">
+                <Textarea aria-label="What changed, and why" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="For example: the receipt said 10 limes, not 12" />
+              </Field>
+              <Field label={`Supporting documents (up to ${EDIT_MAX_FILES})`}>
+                <input
+                  aria-label="Supporting documents"
+                  type="file"
+                  multiple
+                  accept="image/*,application/pdf"
+                  onChange={(e) => setDocs([...(e.target.files ?? [])].slice(0, EDIT_MAX_FILES))}
+                />
+                {docs.length > 0 && <div className="small dim">{docs.length} chosen: {docs.map((d) => d.name).join(', ')}</div>}
+              </Field>
+            </>
+          ) : (
+            <Field label="Receipt photo (optional)">
+              <input aria-label="Receipt" type="file" accept="image/*,application/pdf" onChange={(e) => setReceipt(e.target.files?.[0] ?? null)} />
+            </Field>
+          )}
 
           {error && <Notice>{error}</Notice>}
           <Button variant="primary" loading={busy} disabled={!!problem} onClick={() => void send()}>
-            Send {total > 0 ? money(total) : ''}
+            {editing ? 'Send the change for approval' : `Send ${total > 0 ? money(total) : ''}`}
           </Button>
-          {problem && (vendor || lines.some((l) => l.ingredientId || l.name)) && <p className="small dim" style={{ margin: 0 }}>{problem}</p>}
+          {problem && (editing || vendor || lines.some((l) => l.ingredientId || l.name)) && <p className="small dim" style={{ margin: 0 }}>{problem}</p>}
         </div>
       </Card>
 
@@ -305,6 +401,17 @@ export function BoxReportPage({ token }: { token: string }) {
                     <td>
                       <Badge tone={r.status === 'refused' ? 'warn' : r.status === 'recorded' ? 'ok' : 'default'}>{REPORT_STATUS_WORDS[r.status]}</Badge>
                       {r.status === 'refused' && r.note && <div className="small dim">{r.note}</div>}
+                      {r.editStatus && (
+                        <div style={{ marginTop: '0.25rem' }}>
+                          <Badge tone={r.editStatus === 'refused' ? 'warn' : r.editStatus === 'approved' ? 'ok' : 'default'}>{EDIT_STATUS_WORDS[r.editStatus]}</Badge>
+                          {r.editStatus === 'refused' && r.editNote && <div className="small dim">{r.editNote}</div>}
+                        </div>
+                      )}
+                      {r.status !== 'refused' && r.editStatus !== 'waiting' && editing?.id !== r.id && (
+                        <div style={{ marginTop: '0.25rem' }}>
+                          <Button size="sm" variant="ghost" onClick={() => startEditing(r)}>Edit</Button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}

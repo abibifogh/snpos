@@ -6,6 +6,8 @@
  *                      suppliers to choose from, and the holder's last reports
  *   POST /box/report   a spend: the vendor, each item with how many and what
  *                      one cost, a note, and a receipt photo if there is one
+ *   POST /box/edit     a change to a spend already sent, with supporting
+ *                      documents: kept waiting for an admin, nothing moves
  *
  * THE LINK IS THE KEY. Each box can carry one, ending in a short code (barp42)
  * whose SHA-256 is kept on the box (link_hash). Every request names the code
@@ -27,7 +29,8 @@
 import { createHash } from 'node:crypto';
 import { storeReceipt, defaultMakeFile, droppingWriter } from './insight-floats.js';
 
-const PATHS = new Set(['/box/open', '/box/report']);
+const PATHS = new Set(['/box/open', '/box/report', '/box/edit']);
+const MAX_FILES = 5;
 const MODULES = ['kitchen', 'bar', 'craft'];
 const MAX_LINES = 40;
 const VENUE = 'main';
@@ -139,27 +142,31 @@ export async function openBox(ctx, token) {
       .map((r) => ({
         id: r.$id, at: r.$createdAt, total: r.total || 0, status: r.status,
         vendor: supplierName(r.supplier_id) || r.payee || '', note: r.decided_note || '',
+        // What a change starts from, and where the last change got to.
+        module: r.module || '', supplierId: r.supplier_id || '', payee: r.payee || '', boughtOn: r.bought_on || '',
+        spendNote: r.note || '', lines: readLines(r.lines), files: readList(r.files).length,
+        editStatus: r.edit_status || '', editNote: r.edit_decided_note || '',
       })),
   };
 }
 
-/** Keep a report, checked against the box's own items and the supplier list. */
-export async function keepReport(ctx, body, { now = new Date(), storage, makeFile = defaultMakeFile, log } = {}) {
-  const box = await boxForToken(ctx, body?.token);
-  const { Query } = ctx;
-  const settings = await ctx.db.getDocument(ctx.DB_ID, 'settings', VENUE).catch(() => ({}));
-  const sides = sidesOf(box, settings);
-  const module = box.module || (sides.includes(body?.module) ? body.module : '');
-  if (!module) throw fail('Which side was it bought for?', 400);
-  if (body?.lines !== undefined && !Array.isArray(body.lines)) throw fail('The items must be a list.', 400);
+const readLines = (json) => { try { const v = JSON.parse(json || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const readList = (json) => { try { const v = JSON.parse(json || '[]'); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } };
 
+/**
+ * A spend as sent, checked against the side's own items and the supplier
+ * list, its totals worked out here whatever the page said. Shared by a new
+ * report and a change to one.
+ */
+async function checkedSpend(ctx, body, module, now) {
+  const { Query } = ctx;
+  if (body?.lines !== undefined && !Array.isArray(body.lines)) throw fail('The items must be a list.', 400);
   const [items, suppliers] = await Promise.all([
     listAll(ctx, 'ingredients', [Query.equal('module', module)]).catch(() => []),
     listAll(ctx, 'suppliers').catch(() => []),
   ]);
   const supplier = body?.supplierId ? suppliers.find((x) => x.$id === body.supplierId && x.active !== false) : null;
   if (body?.supplierId && !supplier) throw fail('That vendor is not on the list any more. Choose again.', 400);
-
   const lines = (body?.lines || []).slice(0, MAX_LINES + 1).map((l) => {
     const item = l?.ingredient_id ? items.find((i) => i.$id === l.ingredient_id && i.active !== false) : null;
     if (l?.ingredient_id && !item) throw fail('One of the items is not on this side\'s stock list any more. Choose again.', 400);
@@ -176,14 +183,92 @@ export async function keepReport(ctx, body, { now = new Date(), storage, makeFil
       total: lineTotal(qty, unitPrice),
     };
   });
-
   const today = now.toISOString().slice(0, 10);
   const boughtOn = clip(body?.boughtOn, 10) || today;
+  const total = lines.reduce((s, l) => s + l.total, 0);
+  return { items, supplier, lines, boughtOn, total, today };
+}
+
+/**
+ * Why a change cannot be kept, or null. Mirrors editProblem in core: the
+ * rules of a report, a reason, and something changed or a document added.
+ */
+export function editProblem(e, before, today) {
+  const first = reportProblem(e, today);
+  if (first) return first;
+  if (String(e.reason ?? '').trim().length < 3) return 'Say what changed, and why.';
+  const key = (lines) => lines.map((l) => [l.ingredient_id || l.name, l.buy_key, l.qty, l.unit_price]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const same = (e.supplierId || '') === (before.supplierId || '')
+    && (e.supplierId ? true : String(e.payee ?? '').trim() === String(before.payee ?? '').trim())
+    && (e.boughtOn || '') === (before.boughtOn || '')
+    && JSON.stringify(key(e.lines || [])) === JSON.stringify(key(before.lines || []));
+  if (same && !(e.files ?? 0)) return 'Nothing has changed. Change something, or add a document.';
+  return null;
+}
+
+/**
+ * A change to a spend already sent, from the same link: kept waiting for an
+ * admin, with any supporting documents. Nothing about the spend moves here.
+ * One change at a time; a refused spend cannot be changed.
+ */
+export async function keepEdit(ctx, body, { now = new Date(), storage, makeFile = defaultMakeFile, log } = {}) {
+  const box = await boxForToken(ctx, body?.token);
+  const report = await ctx.db.getDocument(ctx.DB_ID, 'box_reports', String(body?.reportId || '')).catch(() => null);
+  if (!report || report.float_id !== box.$id) throw fail('That spend is not one of this box\'s.', 404);
+  if (report.status === 'refused') throw fail('That spend was refused, so it cannot be changed. Send it again if it is right.', 409);
+  if (report.edit_status === 'waiting') throw fail('A change to that spend is already waiting for approval.', 409);
+  const module = report.module || box.module;
+  if (!module) throw fail('Which side was it bought for?', 400);
+  if (body?.files !== undefined && !Array.isArray(body.files)) throw fail('The documents must be a list.', 400);
+  const docs = (body?.files || []).slice(0, MAX_FILES + 1);
+  if (docs.length > MAX_FILES) throw fail(`At most ${MAX_FILES} documents on one change.`, 400);
+
+  const { supplier, lines, boughtOn, total, today } = await checkedSpend(ctx, body, module, now);
+  const problem = editProblem({
+    reportedBy: body?.reportedBy, supplierId: supplier?.$id, payee: supplier ? '' : body?.payee, boughtOn, lines,
+    reason: body?.reason, files: docs.length,
+  }, { supplierId: report.supplier_id, payee: report.payee, boughtOn: report.bought_on, lines: readLines(report.lines) }, today);
+  if (problem) throw fail(problem, 400);
+
+  const settings = await ctx.db.getDocument(ctx.DB_ID, 'settings', VENUE).catch(() => ({}));
+  const files = [];
+  for (const [i, doc] of docs.entries()) {
+    const id = await storeReceipt({ storage, makeFile, settings, receipt: doc, key: `box-${box.$id}-edit-${now.getTime()}-${i}`, log });
+    if (id) files.push(id);
+  }
+  const edit = {
+    supplierId: supplier?.$id || '',
+    payee: supplier ? supplier.name : clip(body?.payee, 120),
+    boughtOn,
+    note: clip(body?.note, 1000),
+    reason: clip(body?.reason, 1000),
+    lines,
+    total,
+    files,
+    by: clip(body?.reportedBy, 120),
+    at: now.toISOString(),
+  };
+  const kept = await ctx.db.updateDocument(ctx.DB_ID, 'box_reports', report.$id, {
+    edit_status: 'waiting', edit_json: JSON.stringify(edit), edit_decided_by: '', edit_decided_at: null, edit_decided_note: '',
+  });
+  return { report: kept, edit, lost: docs.length - files.length };
+}
+
+/** Keep a report, checked against the box's own items and the supplier list. */
+export async function keepReport(ctx, body, { now = new Date(), storage, makeFile = defaultMakeFile, log } = {}) {
+  const box = await boxForToken(ctx, body?.token);
+  const { Query } = ctx;
+  const settings = await ctx.db.getDocument(ctx.DB_ID, 'settings', VENUE).catch(() => ({}));
+  const sides = sidesOf(box, settings);
+  const module = box.module || (sides.includes(body?.module) ? body.module : '');
+  if (!module) throw fail('Which side was it bought for?', 400);
+  if (body?.lines !== undefined && !Array.isArray(body.lines)) throw fail('The items must be a list.', 400);
+
+  const { items, supplier, lines, boughtOn, total, today } = await checkedSpend(ctx, body, module, now);
   const problem = reportProblem({
     reportedBy: body?.reportedBy, supplierId: supplier?.$id, payee: supplier ? '' : body?.payee, boughtOn, lines,
   }, today);
   if (problem) throw fail(problem, 400);
-  const total = lines.reduce((s, l) => s + l.total, 0);
 
   // Pressed twice: the same box, vendor and total in the last two minutes is the same report.
   const recent = await listAll(ctx, 'box_reports', [Query.equal('float_id', box.$id)]).catch(() => []);
@@ -383,6 +468,11 @@ export async function handleBoxLinks({ req, res, db, DB_ID, Query, storage, newI
   const ctx = { db, DB_ID, Query, newId };
   try {
     if (path === '/box/open') return send({ ok: true, ...(await openBox(ctx, body.token)) });
+    if (path === '/box/edit') {
+      const { report, edit, lost } = await keepEdit(ctx, body, { storage, makeFile, log });
+      log?.(`A change to petty cash spend ${report.$id} from a box link, waiting for approval.`);
+      return send({ ok: true, id: report.$id, total: edit.total, files: edit.files.length, ...(lost ? { warning: `${lost} document${lost === 1 ? '' : 's'} could not be kept.` } : {}) });
+    }
     const { report, again, recorded } = await keepReport(ctx, body, { storage, makeFile, log });
     if (!again) log?.(`Petty cash spend ${report.$id} from a box link${recorded ? ', recorded' : ', kept for a manager'}.`);
     return send({ ok: true, id: report.$id, total: report.total, recorded: !!recorded, ...(again ? { already: true } : {}) });

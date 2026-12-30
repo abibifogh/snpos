@@ -47,6 +47,12 @@ export function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   /**
+   * The email and password were checked and refused. Appwrite answered, so
+   * nothing about the connection or the project is wrong, and offering a
+   * connection check would send somebody to the Appwrite console over a typo.
+   */
+  const [wrongPassword, setWrongPassword] = useState(false);
+  /**
    * What a connection check found, once somebody asks for one.
    *
    * Null until then: running it unasked would put a second opinion on screen
@@ -119,10 +125,14 @@ export function Login() {
     e.preventDefault();
     setError(null);
     setBusy(true);
+    setWrongPassword(false);
+    setReach(null);
     try {
       await signIn(email.trim(), password);
     } catch (err) {
       setError(humanError(err));
+      // Appwrite answered and judged the password: the wire and the project are fine.
+      setWrongPassword(/Invalid credentials/i.test(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
@@ -331,12 +341,20 @@ export function Login() {
             question — is there a network, and is anything answering at
             Appwrite's address — and those two pin it down. See reachability.
           */}
-          <div style={{ marginTop: '0.5rem' }}>
-            <Button size="sm" onClick={() => void runCheck()} loading={checking}>
-              Check the connection
-            </Button>
-          </div>
-          {reach && (
+          {wrongPassword ? (
+            <p className="small dim" style={{ margin: '0.5rem 0 0' }}>
+              Appwrite checked it and said no, so the connection and the project are fine: it is the email or the
+              password. Check the email for a typo. Somebody newly invited sets their password from the invitation
+              first. Otherwise use <b>Never had a password, or forgotten it?</b> below for a link to set a new one.
+            </p>
+          ) : (
+            <div style={{ marginTop: '0.5rem' }}>
+              <Button size="sm" onClick={() => void runCheck()} loading={checking}>
+                Check the connection
+              </Button>
+            </div>
+          )}
+          {reach && !wrongPassword && (
             <div style={{ marginTop: '0.6rem' }}>
               <Notice tone={isOursToFix(reach) ? 'warn' : 'info'}>
                 <strong>{reachLabel(reach)}.</strong>{' '}{reachWords(reach, appwriteHost())}
