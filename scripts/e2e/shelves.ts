@@ -21,7 +21,7 @@ import {
   barCountSheet, relinkShelves, pourMissedSales, unpouredForShift, saveBarCount, hasOpeningCount, approveBarCount,
 } from './core/stock.ts';
 import { traceSuspense } from './core/suspense-store.ts';
-import { markBoxReportRecorded, refuseBoxReport, makeBoxLink, boxTokenHash } from './core/box-links-store.ts';
+import { markBoxReportRecorded, refuseBoxReport, makeBoxLink, boxTokenHash, applyBoxEdit, refuseBoxEdit } from './core/box-links-store.ts';
 import { applyQuantityCorrection, createOrder, loadOpenOrders, orderItemsFor } from './core/orders.ts';
 import { unheldWords, storeCountId } from './core/bar-count.ts';
 import {
@@ -461,6 +461,69 @@ console.log('\n=== J4 — A spend reported from a box link waits on To do, and i
     ['recorded', 'exp-9', ''], ['refused', '', 'No receipt and nobody remembers it'],
   ])]);
   results.push(['J4 and To do is clear', ok('rows', (await loadWaiting('main', String)).items.filter((i) => i.kind === 'box_report').length, 0)]);
+}
+
+console.log('\n=== J5 — A holder changes a sent spend: nothing moves until an admin approves, then all of it is corrected ===');
+{
+  __reset();
+  __seed('stock_locations', [
+    { $id: 'counter', venue_id: 'main', name: 'Bar counter', kind: 'counter', module: 'bar', active: true },
+    { $id: 'store', venue_id: 'main', name: 'Bar store', kind: 'store', module: 'bar', active: true },
+  ]);
+  __seed('ingredients', [
+    { $id: 'tonic', venue_id: 'main', name: 'Tonic water', module: 'bar', unit: 'bottle', pack_size: 24, pack_name: 'crate', base_unit_cost: 400, current_qty: 72, active: true },
+    { $id: 'lime', venue_id: 'main', name: 'Limes', module: 'bar', unit: 'each', base_unit_cost: 150, current_qty: 10, active: true },
+    { $id: 'club', venue_id: 'main', name: 'Club beer', module: 'bar', unit: 'bottle', base_unit_cost: 500, current_qty: 0, active: true },
+  ]);
+  __seed('stock_levels', [
+    { $id: 'l1', ingredient_id: 'tonic', location_id: 'store', qty: 48 }, { $id: 'l2', ingredient_id: 'tonic', location_id: 'counter', qty: 24 },
+    { $id: 'l3', ingredient_id: 'lime', location_id: 'store', qty: 10 },
+  ]);
+  __seed('imprest_floats', [{ $id: 'bx', venue_id: 'main', name: 'Bar petty cash', module: 'bar', fixed_amount: 50000, active: true, sort: 0 }]);
+  __seed('shift_expenses', [{ $id: 'e1', venue_id: 'main', shift_id: '', module: 'bar', amount: 20700, imprest_float_id: 'bx', source: 'box', approval_status: 'approved', supplier_id: 's1', paid_to_kind: 'supplier', payee: 'A Drinks Depot', note: 'Reported by Esi' }]);
+  __seed('expense_items', [
+    { $id: 'i1', expense_id: 'e1', ingredient_id: 'tonic', name_snapshot: 'Tonic water', qty: 48, unit_cost: 400, line_total: 19200, stocked: true },
+    { $id: 'i2', expense_id: 'e1', ingredient_id: 'lime', name_snapshot: 'Limes', qty: 10, unit_cost: 150, line_total: 1500, stocked: true },
+  ]);
+  __seed('imprest_movements', [
+    { $id: 'm0', venue_id: 'main', float_id: 'bx', amount: 50000, kind: 'top_up', created_by: 'u', occurred_at: '2026-12-01T08:00:00Z' },
+    { $id: 'm1', venue_id: 'main', float_id: 'bx', amount: -20700, kind: 'spend', ref_type: 'expense', ref_id: 'e1', created_by: 'box_link', occurred_at: '2026-12-01T09:00:00Z' },
+  ]);
+  const was = [
+    { ingredient_id: 'tonic', name: 'Tonic water', unit: 'bottle', buy_key: 'pack', qty: 2, unit_price: 9600, total: 19200 },
+    { ingredient_id: 'lime', name: 'Limes', unit: 'each', buy_key: 'unit', qty: 10, unit_price: 150, total: 1500 },
+  ];
+  const wouldBe = [was[0], { ...was[1], qty: 8, total: 1200 }, { ingredient_id: 'club', name: 'Club beer', unit: 'bottle', buy_key: 'unit', qty: 6, unit_price: 500, total: 3000 }];
+  const editJson = (over = {}) => JSON.stringify({ supplierId: 's1', payee: 'A Drinks Depot', boughtOn: '2026-12-01', note: '', reason: '8 limes, and 6 Club I forgot', lines: wouldBe, total: 23400, files: ['f1'], by: 'Esi Test', at: '2026-12-02T10:00:00Z', ...over });
+  __seed('box_reports', [
+    { $id: 'r1', venue_id: 'main', float_id: 'bx', module: 'bar', status: 'recorded', expense_id: 'e1', supplier_id: 's1', payee: 'A Drinks Depot', bought_on: '2026-12-01', lines: JSON.stringify(was), total: 20700, reported_by: 'Esi Test', files: '[]', edit_status: 'waiting', edit_json: editJson() },
+    { $id: 'r2', venue_id: 'main', float_id: 'bx', module: 'bar', status: 'recorded', expense_id: 'e9', lines: '[]', total: 1000, edit_status: 'waiting', edit_json: editJson({ total: 1, reason: 'Make it cheaper' }) },
+  ]);
+  const todo = (await loadWaiting('main', (n: number) => `GH₵${(n / 100).toFixed(2)}`)).items.filter((i) => i.kind === 'box_edit');
+  results.push(['J5 each change waiting is a row on To do', ok('rows', todo.map((i) => i.id).sort(), ['boxedit:r1', 'boxedit:r2'])]);
+
+  const { moved } = await applyBoxEdit('r1', 'u-admin');
+  const items = (__all('expense_items') as any[]).filter((i) => i.expense_id === 'e1').map((i) => [i.ingredient_id, i.qty, i.line_total]).sort();
+  results.push(['J5 approved: the item lines are what the holder now says', ok('items', items, [['club', 6, 3000], ['lime', 8, 1200], ['tonic', 48, 19200]])]);
+  const moves = (__all('stock_movements') as any[]).map((m) => [m.ingredient_id, m.qty_delta, m.location_id, m.ref_id]).sort();
+  results.push(['J5 the shelf moves by the difference, in the store room', ok('moves', [moved, moves], [2, [['club', 6, 'store', 'e1'], ['lime', -2, 'store', 'e1']]])]);
+  const lvl = (id: string) => (__all('stock_levels') as any[]).find((l) => l.ingredient_id === id && l.location_id === 'store')?.qty;
+  const total = (id: string) => (__all('ingredients') as any[]).find((i) => i.$id === id)?.current_qty;
+  results.push(['J5 and the levels and totals follow', ok('levels', [lvl('lime'), total('lime'), lvl('club'), total('club'), total('tonic')], [8, 8, 6, 6, 72])]);
+  const spend = (__all('shift_expenses') as any[]).find((e) => e.$id === 'e1');
+  results.push(['J5 the spend is corrected, with the reason in its note', ok('spend', [spend.amount, /changed: 8 limes, and 6 Club I forgot/.test(spend.note), spend.receipt_file_id], [23400, true, 'f1'])]);
+  const box = (__all('imprest_movements') as any[]).filter((m) => m.float_id === 'bx').reduce((s, m) => s + m.amount, 0);
+  results.push(['J5 the box comes down by the difference', ok('box', box, 50000 - 23400)]);
+  const r1 = (__all('box_reports') as any[]).find((r) => r.$id === 'r1');
+  results.push(['J5 the report now shows the change, approved', ok('report', [r1.edit_status, r1.total, JSON.parse(r1.lines).length, JSON.parse(r1.files)], ['approved', 23400, 3, ['f1']])]);
+  let again = '';
+  await applyBoxEdit('r1', 'u-admin').catch((e: Error) => { again = e.message; });
+  results.push(['J5 a change is applied once', ok('again', /already been decided/.test(again), true)]);
+
+  await refuseBoxEdit('r2', 'u-admin', 'Keep the receipt price');
+  const r2 = (__all('box_reports') as any[]).find((r) => r.$id === 'r2');
+  results.push(['J5 refused: nothing moves, and the reason is kept for the holder', ok('refused', [r2.edit_status, r2.edit_decided_note, r2.total], ['refused', 'Keep the receipt price', 1000])]);
+  results.push(['J5 and To do is clear', ok('rows', (await loadWaiting('main', String)).items.filter((i) => i.kind === 'box_edit').length, 0)]);
 }
 
 console.log('\n=== J2 — Count differences on: the count takes effect, and the server charges it, not final ===');

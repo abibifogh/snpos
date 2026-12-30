@@ -241,3 +241,124 @@ export function boxReportWords(r: {
       + 'Check it and record it: the items go on the shelf and the money comes out of the box. Or refuse it, saying why.',
   };
 }
+
+/* ------------------------------------------------ changing a sent spend */
+
+/**
+ * A change the holder asked for from their link, after sending a spend.
+ *
+ * Nothing moves until an admin approves it: the spend as recorded stands, and
+ * the holder's page says the change is waiting. Approving corrects the spend,
+ * the box, the stock and the books together (applyBoxEdit). Refusing leaves
+ * everything as it was, with a reason the holder sees. Kept on the report as
+ * JSON in edit_json.
+ */
+export interface BoxEdit {
+  supplierId?: string;
+  payee?: string;
+  boughtOn?: string;
+  note?: string;
+  /** What changed and why, in the holder's words. Required. */
+  reason: string;
+  lines: BoxReportLine[];
+  total: number;
+  /** Supporting documents sent with it: file ids in the receipts bucket. */
+  files: string[];
+  by?: string;
+  at?: string;
+}
+
+export type BoxEditStatus = 'waiting' | 'approved' | 'refused';
+
+export const EDIT_STATUS_WORDS: Record<BoxEditStatus, string> = {
+  waiting: 'Change waiting',
+  approved: 'Change approved',
+  refused: 'Change refused',
+};
+
+/** At most this many supporting documents on one change. */
+export const EDIT_MAX_FILES = 5;
+
+export function readBoxEdit(json?: string | null): BoxEdit | null {
+  try {
+    const v = JSON.parse(json || 'null');
+    if (!v || typeof v !== 'object') return null;
+    return {
+      ...v,
+      reason: String(v.reason ?? ''),
+      lines: Array.isArray(v.lines) ? v.lines : [],
+      total: Number(v.total) || 0,
+      files: Array.isArray(v.files) ? v.files.map(String) : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** A kept report's supporting documents, safely. */
+export function readFiles(json?: string | null): string[] {
+  try {
+    const v = JSON.parse(json || '[]');
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Why a change cannot be sent, or null: the same rules as a report, a reason,
+ * and something actually changed or a document added.
+ */
+export function editProblem(
+  e: ReportInput & { reason?: string; files?: number },
+  before: { supplierId?: string; payee?: string; boughtOn?: string; note?: string; lines: BoxReportLine[] },
+  today: string,
+): string | null {
+  const first = reportProblem(e, today);
+  if (first) return first;
+  if ((e.reason ?? '').trim().length < 3) return 'Say what changed, and why.';
+  const same = (e.supplierId || '') === (before.supplierId || '')
+    && (e.supplierId ? true : (e.payee ?? '').trim() === (before.payee ?? '').trim())
+    && (e.boughtOn || '') === (before.boughtOn || '')
+    && JSON.stringify(lineKey(e.lines)) === JSON.stringify(lineKey(before.lines));
+  if (same && !(e.files ?? 0)) return 'Nothing has changed. Change something, or add a document.';
+  return null;
+}
+
+const lineKey = (lines: BoxReportLine[]) =>
+  lines.map((l) => [l.ingredient_id || l.name, l.buy_key, l.qty, l.unit_price]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+
+export interface EditDiffRow {
+  key: string;
+  name: string;
+  before?: { qty: number; buyKey: string; unitPrice: number; total: number };
+  after?: { qty: number; buyKey: string; unitPrice: number; total: number };
+  changed: boolean;
+}
+
+/** Item by item, what the change does: for the admin deciding it. */
+export function editDiff(before: BoxReportLine[], after: BoxReportLine[]): EditDiffRow[] {
+  const key = (l: BoxReportLine) => l.ingredient_id || `name:${l.name.trim().toLowerCase()}`;
+  const keys = [...new Set([...before.map(key), ...after.map(key)])];
+  return keys.map((k) => {
+    const b = before.find((l) => key(l) === k);
+    const a = after.find((l) => key(l) === k);
+    const pick = (l?: BoxReportLine) => (l ? { qty: l.qty, buyKey: l.buy_key, unitPrice: l.unit_price, total: l.total } : undefined);
+    const bb = pick(b);
+    const aa = pick(a);
+    return { key: k, name: (a ?? b)?.name ?? '', before: bb, after: aa, changed: JSON.stringify(bb) !== JSON.stringify(aa) };
+  });
+}
+
+/** A waiting change on To do, in words. */
+export function boxEditWords(r: {
+  boxName?: string; vendor?: string; by?: string; before: number; after: number; reason: string; files: number;
+  money: (minor: number) => string;
+}): { title: string; detail: string } {
+  return {
+    title: `${r.boxName || 'Petty cash'}: change to a spend${r.vendor ? ` from ${r.vendor}` : ''}`,
+    detail: `${r.by || 'The holder'} asks to change it from ${r.money(r.before)} to ${r.money(r.after)}: "${r.reason}".`
+      + `${r.files ? ` ${r.files} document${r.files === 1 ? '' : 's'} attached.` : ''}`
+      + ' Approving corrects the spend, the box, the stock and the books; refusing leaves it as recorded.',
+  };
+}

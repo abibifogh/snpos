@@ -11,7 +11,8 @@ import {
   openBookingChanges, decideBookingChange, CHANGE_KIND_WORDS,
   pendingGroupBookings, bookingStatusWords, markCleanSeen, canOrderStock, loadStockRequest, orderFromRequest,
   loadFeatures, featureConfig, loadLocations, canOpen,
-  loadBoxReport, readReportLines, spendFillFromReport, reportSpendNote, markBoxReportRecorded, refuseBoxReport, loadFloats } from '@snpos/core';
+  loadBoxReport, readReportLines, spendFillFromReport, reportSpendNote, markBoxReportRecorded, refuseBoxReport, loadFloats,
+  canFundBoxes } from '@snpos/core';
 import type {
   WaitingItem, WaitingKind, WaitingSpend, WaitingTabShift, TabOrder, Review, ReviewLine, BookingChangeDoc, GroupBookingDoc,
   StockLocation, BoxReportDoc, Module, Settings,
@@ -22,9 +23,10 @@ import { StockAskPanel } from '../components/StockAsk';
 import { DifferencesWaiting } from '../components/CountDifferences';
 import { HubTabs, HubTitle } from '../components/Hub';
 import { TraceModal } from '../components/Suspense';
+import { BoxEditReview } from '../components/BoxEdit';
 
 type Show = WaitingKind | 'all';
-const SHOWS: Show[] = ['all', 'count', 'spend', 'shelf', 'tab', 'order', 'clean', 'stock', 'suspense', 'box_report'];
+const SHOWS: Show[] = ['all', 'count', 'spend', 'shelf', 'tab', 'order', 'clean', 'stock', 'suspense', 'box_report', 'box_edit'];
 
 /**
  * Everything waiting for somebody senior, and the buttons to decide it.
@@ -104,6 +106,8 @@ export function WaitingPage() {
    * name for the note. See box-links.ts.
    */
   const [recording, setRecording] = useState<{ report: BoxReportDoc; boxName: string } | null>(null);
+  /** A holder's change to a spend already sent, being reviewed. Decided by whoever may fund boxes. See BoxEdit.tsx. */
+  const [reviewingEdit, setReviewingEdit] = useState<string | null>(null);
   const openReport = async (item: WaitingItem) => {
     if (item.ref.kind !== 'box_report') return;
     setError(null);
@@ -539,11 +543,12 @@ export function WaitingPage() {
                   const may = item.kind === 'stock' ? canOrderStock(profile, settings)
                     : item.kind === 'suspense' ? canOpen('locations', profile, settings)
                     : item.kind === 'box_report' ? true
+                    : item.kind === 'box_edit' ? canFundBoxes(profile)
                       : item.kind === 'spend' || item.kind === 'order' || item.kind === 'clean' ? true : isAdmin;
                   const open = openId === item.id;
                   // A tab has its own screen already, and there are no lines
                   // behind it to read.
-                  const hasLines = item.kind !== 'tab' && item.kind !== 'clean' && item.kind !== 'suspense' && item.kind !== 'box_report';
+                  const hasLines = item.kind !== 'tab' && item.kind !== 'clean' && item.kind !== 'suspense' && item.kind !== 'box_report' && item.kind !== 'box_edit';
                   return (
                     <Fragment key={item.id}>
                     <tr>
@@ -595,7 +600,11 @@ export function WaitingPage() {
                       </td>
                       <td className="num">{item.value > 0 ? money(item.value) : '—'}</td>
                       <td className="num" style={{ whiteSpace: 'nowrap' }}>
-                        {item.ref.kind === 'box_report' ? (
+                        {item.ref.kind === 'box_edit' ? (
+                          may ? (
+                            <Button size="sm" variant="primary" onClick={() => setReviewingEdit(item.ref.kind === 'box_edit' ? item.ref.reportId : null)}>Review</Button>
+                          ) : <span className="small dim">An admin decides this</span>
+                        ) : item.ref.kind === 'box_report' ? (
                           <>
                             <Button size="sm" variant="primary" onClick={() => void openReport(item)}>Check and record</Button>
                             {' '}
@@ -673,6 +682,17 @@ export function WaitingPage() {
           </div>
         )}
       </Card>
+
+      {reviewingEdit && (
+        <BoxEditReview
+          reportId={reviewingEdit}
+          settings={settings as Settings | null}
+          userId={userId}
+          money={money}
+          onClose={() => setReviewingEdit(null)}
+          onDone={(words) => { setReviewingEdit(null); toast(words); void load(); }}
+        />
+      )}
 
       {recording && (() => {
         const { report, boxName } = recording;

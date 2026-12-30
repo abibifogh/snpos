@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import {
   reportLines, reportTotal, reportProblem, reportLineTotal, spendFillFromReport, reportSpendNote, boxLinkUrl,
   tokenFromPath, boxReportWords, moneyFromText, suggestBoxCode, boxCodeProblem, normalBoxCode,
+  editProblem, editDiff, readBoxEdit, boxEditWords,
 } from '../box-links.ts';
 import type { BoxReportLine } from '../box-links.ts';
-import { reportProblem as serverProblem, lineTotal as serverLineTotal, hashToken } from '../../../../functions/notify/src/box-links.js';
+import { reportProblem as serverProblem, lineTotal as serverLineTotal, hashToken, editProblem as serverEditProblem } from '../../../../functions/notify/src/box-links.js';
 import { createHash } from 'node:crypto';
 
 const items = [
@@ -89,4 +90,34 @@ test('a short link: four letters of the name and two numbers, editable, never on
   const pageHash = createHash('sha256').update(normalBoxCode('BarP42')).digest('hex');
   assert.equal(hashToken('BarP42'), pageHash);
   assert.equal(hashToken(' barp42'), pageHash);
+});
+
+test('a change: the page and the server agree on what can be sent', () => {
+  const before = { supplierId: 's1', boughtOn: '2026-12-01', lines: good };
+  const cases: [Parameters<typeof editProblem>[0], RegExp | null][] = [
+    [{ reportedBy: 'Esi', supplierId: 's1', boughtOn: '2026-12-01', lines: good, reason: 'Wrong price', files: 0 }, /Nothing has changed/],
+    [{ reportedBy: 'Esi', supplierId: 's1', boughtOn: '2026-12-01', lines: good, reason: 'Adding the receipt', files: 1 }, null],
+    [{ reportedBy: 'Esi', supplierId: 's1', boughtOn: '2026-12-01', lines: [{ ...good[0], qty: 3, total: 300 }], reason: 'Three, not two' }, null],
+    [{ reportedBy: 'Esi', supplierId: 's1', boughtOn: '2026-12-01', lines: [{ ...good[0], qty: 3, total: 300 }], reason: '' }, /what changed/],
+    [{ reportedBy: 'Esi', payee: 'Makola', boughtOn: '2026-12-01', lines: good, reason: 'Another vendor' }, null],
+    [{ reportedBy: 'Esi', lines: good, reason: 'No vendor' }, /vendor/],
+  ];
+  for (const [input, want] of cases) {
+    const page = editProblem(input, before, '2026-12-08');
+    if (want) assert.match(page ?? '', want); else assert.equal(page, null);
+    assert.equal(serverEditProblem(input, before, '2026-12-08'), page);
+  }
+});
+
+test('a change, item by item, for whoever decides it', () => {
+  const lime: BoxReportLine = { ingredient_id: 'lime', name: 'Limes', unit: 'each', buy_key: 'unit', qty: 10, unit_price: 150, total: 1500 };
+  const rows = editDiff([good[0], lime], [{ ...lime, qty: 8, total: 1200 }, taxi]);
+  assert.deepEqual(rows.map((r) => [r.name, !!r.before, !!r.after, r.changed]), [
+    ['Tonic water', true, false, true], ['Limes', true, true, true], ['Taxi', false, true, true],
+  ]);
+  assert.equal(readBoxEdit('{"reason":"x","lines":[],"total":"500"}')?.total, 500);
+  assert.equal(readBoxEdit('not json'), null);
+  const w = boxEditWords({ boxName: 'Bar petty cash', vendor: 'Mall', by: 'Esi', before: 45600, after: 50000, reason: 'Wrong total', files: 2, money: (n) => `GH₵${(n / 100).toFixed(2)}` });
+  assert.equal(w.title, 'Bar petty cash: change to a spend from Mall');
+  assert.match(w.detail, /from GH₵456.00 to GH₵500.00: "Wrong total". 2 documents attached./);
 });

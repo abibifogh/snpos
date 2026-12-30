@@ -4061,10 +4061,25 @@ export const COLLECTIONS = [
       ['decided_note', 's', 500, false],
       // The spend it became, once recorded.
       ['expense_id', 's', 64, false],
+      // Supporting documents added since, as JSON: file ids in the receipts bucket.
+      ['files', 's', 2000, false, '[]'],
+      /**
+       * A change the holder asked for from their link, waiting for an admin.
+       * Nothing about the spend moves until it is approved; approving corrects
+       * the spend, the box, the stock and the books together. The change itself
+       * is JSON: { supplierId, payee, boughtOn, note, reason, lines, total,
+       * files, by, at }. See box-links.ts.
+       */
+      ['edit_status', 'e', ['waiting', 'approved', 'refused'], false],
+      ['edit_json', 's', 30000, false],
+      ['edit_decided_by', 's', 64, false],
+      ['edit_decided_at', 'd', null, false],
+      ['edit_decided_note', 's', 500, false],
     ],
     indexes: [
       ['float_status', 'key', ['float_id', 'status']],
       ['status_created', 'key', ['status', '$createdAt']],
+      ['edit_status', 'key', ['edit_status']],
     ],
   },
   {

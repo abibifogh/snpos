@@ -86,12 +86,43 @@ A report that could not be recorded at all stays `waiting` and is a row on To do
 - **Check and record** opens the spend form, paid from that box and filled in from the report. Saving records it as approved and marks the report recorded.
 - **Refuse** asks for a reason, which the holder sees.
 
+## Changing a spend already sent
+
+On the holder's page, each spend under **Sent from this box** has an **Edit** button. It is there unless the spend was refused, or a change to it is already waiting.
+
+**What the holder does:**
+- The form fills in with the spend as sent: vendor, day, items and note. They change what is wrong.
+- They must say **What changed, and why**.
+- They can attach up to five **supporting documents** (photos or PDFs). Each is shrunk before sending and kept in the receipts bucket, which only managers and admins can read.
+- A change must alter something, or add at least one document.
+
+**Nothing moves until it is approved.** The server (`/box/edit`, `keepEdit`) checks the change with the same rules as a new report (`editProblem`; a parity test holds the page and the server together), then keeps it on the report:
+
+- `edit_status: waiting`;
+- the change itself in `edit_json`: the new lines and total, the reason, the documents, who sent it and when.
+
+The holder sees the change waiting, then approved or refused. A refusal shows its reason.
+
+**On To do** each waiting change is a row under **Petty cash changes**. Whoever may fund boxes reviews it:
+
+- **The review window** shows what the spend was and what it would be, item by item, with the total, the vendor, the day and the note, plus the holder's reason and links to the documents.
+- **Approve and correct** (`applyBoxEdit`) corrects the recorded spend in one go:
+  - Each item line takes its new quantity and price, in counting units. A line that is no longer there is set to nothing; a new item gets a line.
+  - The shelf moves by the difference in the side's store room, as a purchase marked as a correction. Buying more adds; buying less takes off.
+  - The spend's amount, vendor and note follow, and the spend's history records who changed what and why.
+  - The box's own record moves by the difference.
+  - The books follow from the corrected spend.
+  - The report takes the new figures and keeps the documents (`files`).
+- **Refuse** asks for a reason the holder sees. Nothing moves.
+
+A report not yet recorded (waiting on To do) only takes the new figures when its change is approved.
+
 ## Setting it up
 
 **Run Provision Appwrite.** It adds:
 
 - `link_code`, `link_hash`, `link_made_at` and `link_made_by` on `imprest_floats`, with an index on `link_hash`;
-- the `box_reports` collection, which managers and admins can read and only the server can create.
+- the `box_reports` collection, which managers and admins can read and only the server can create, with its `files` and `edit_*` fields for changes.
 
 Until Provision has run, *Make a link* says the database needs it.
 
