@@ -12,7 +12,7 @@ import {
   pendingGroupBookings, bookingStatusWords, markCleanSeen, canOrderStock, loadStockRequest, orderFromRequest,
   loadFeatures, featureConfig, loadLocations, canOpen,
   loadBoxReport, readReportLines, spendFillFromReport, reportSpendNote, markBoxReportRecorded, refuseBoxReport, loadFloats,
-  canFundBoxes } from '@snpos/core';
+  canFundBoxes, readFiles } from '@snpos/core';
 import type {
   WaitingItem, WaitingKind, WaitingSpend, WaitingTabShift, TabOrder, Review, ReviewLine, BookingChangeDoc, GroupBookingDoc,
   StockLocation, BoxReportDoc, Module, Settings,
@@ -715,6 +715,7 @@ export function WaitingPage() {
               amountText: fill.amountText,
               note: reportSpendNote({ reportedBy: report.reported_by, boxName, boughtOn: report.bought_on, note: report.note, others: fill.others }),
               receiptFileId: report.receipt_file_id,
+              files: readFiles(report.files),
               onSaved: (expenseId) => markBoxReportRecorded(report.$id, userId, expenseId),
             }}
             onClose={() => setRecording(null)}

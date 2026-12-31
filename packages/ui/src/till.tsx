@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Field, FormError, Input, Modal, Notice, Select, Textarea } from './components';
 import {
-  db, DB_ID, ID, saveDropping, formatMoney, parseMoney, toInput, loadIngredients, loadPaymentMethods, dayOf,
+  db, DB_ID, ID, saveDropping, formatMoney, parseMoney, toInput, loadIngredients, loadPaymentMethods, dayOf, spendFiles, SPEND_MAX_FILES,
   PAID_TO_KINDS, payeeLabel, legacyExpenseCategory, loadPaidToOptions, receiveStock, uploadFile,
   buyOptions, convertPurchase, describePurchase, hasPack, categoriesForSide, canSeePrivateExpenses,
   expenseMethodsFor, mayComeFromShift, recomputeClosedShift, recordHandover, handoversForShift, HANDOVER_DESTINATIONS, destinationLabel,
@@ -163,6 +163,8 @@ export function ExpenseModal({
     amountText: string;
     note: string;
     receiptFileId?: string;
+    /** Supporting documents sent with it: kept beside the receipt. */
+    files?: string[];
     onSaved: (expenseId: string) => Promise<void>;
   };
   onClose: () => void;
@@ -269,7 +271,14 @@ export function ExpenseModal({
   const [orderId, setOrderId] = useState('');
   /** The suppliers and items have loaded, so an order can be filled in. */
   const [loaded, setLoaded] = useState(false);
-  const [receipt, setReceipt] = useState<{ file: File; name: string } | null>(null);
+  /**
+   * The receipt and anything else that backs it up: an invoice, a delivery
+   * note, a second page. The first becomes the receipt, the rest attachments.
+   * See spendFiles.
+   */
+  const [receipts, setReceipts] = useState<{ file: File; name: string }[]>([]);
+  /** Files the spend being corrected already has. Kept; more can be added. */
+  const already = editing ? spendFiles(editing as { receipt_file_id?: string; attachments?: string }) : [];
   const [busy, setBusy] = useState(false);
   /**
    * Lines that looked dear, or larger than usual, waiting to be looked at.
@@ -357,7 +366,7 @@ export function ExpenseModal({
     setNoteText('');
     setFromDrawer(true);
     setLines([{ ingredientId: '', qtyText: '', totalText: '' }]);
-    setReceipt(null);
+    setReceipts([]);
     setError(null);
     setRestored(false);
   };
@@ -756,13 +765,16 @@ export function ExpenseModal({
     setBusy(true);
     setError(null);
     try {
-      // The receipt goes up first. If the upload fails the expense is still
+      // The files go up first. If an upload fails the expense is still
       // recorded, a missing photo is a nuisance, a missing expense is a hole
       // in the drawer nobody can explain.
-      let receiptFileId = '';
-      if (receipt) {
-        receiptFileId = (await uploadFile(receipt.file, 'receipt', settings).catch(() => null))?.fileId ?? '';
+      const uploaded: string[] = [];
+      for (const r of receipts) {
+        const id = (await uploadFile(r.file, 'receipt', settings).catch(() => null))?.fileId;
+        if (id) uploaded.push(id);
       }
+      const lostFiles = receipts.length - uploaded.length;
+      const receiptFileId = uploaded[0] ?? '';
 
       const fields = {
         // Which side's books this comes out of. Carried on the row rather than
@@ -835,7 +847,12 @@ export function ExpenseModal({
        * was done properly the first time.
        */
       if (editing) {
-        const { dropped } = await saveDropping('shift_expenses', editing.$id, fields);
+        // Added, never replacing: the receipt taken when the money changed hands stays first.
+        const files = uploaded.length ? {
+          receipt_file_id: already[0] || uploaded[0],
+          attachments: JSON.stringify([...already, ...uploaded].filter((f, i, all) => f !== (already[0] || uploaded[0]) && all.indexOf(f) === i)),
+        } : {};
+        const { dropped } = await saveDropping('shift_expenses', editing.$id, { ...fields, ...files });
         // Who changed what, from what, so the spend's details can say. See
         // spend-history.ts.
         void logSpendChange({
@@ -889,6 +906,12 @@ export function ExpenseModal({
         ...fields,
         // The float holder's own photo, sent with the order, when none was taken here.
         receipt_file_id: receiptFileId || floatOrder?.receipt_file_id || fromReport?.receiptFileId || '',
+        // Everything else that backs it up, after the receipt. See spendFiles.
+        attachments: JSON.stringify([
+          ...uploaded.slice(1),
+          ...(receiptFileId && fromReport?.receiptFileId ? [fromReport.receiptFileId] : []),
+          ...(fromReport?.files ?? []),
+        ].filter((f, i, all) => f && f !== (receiptFileId || fromReport?.receiptFileId) && all.indexOf(f) === i)),
         created_by: userId,
         // A manager checking a box holder's report is the approval.
         approval_status: fromReport ? 'approved' : 'pending',
@@ -1063,7 +1086,9 @@ export function ExpenseModal({
       if (fromReport) await fromReport.onSaved(expenseId).catch(() => undefined);
 
       const into = places.length > 1 ? places.find((p) => p.$id === placeId)?.name : '';
-      onDone(
+      // Said, not swallowed: the spend is safe, a photo is not.
+      const lostWords = lostFiles > 0 ? ` ${lostFiles} file${lostFiles > 1 ? 's' : ''} could not be kept: add ${lostFiles > 1 ? 'them' : 'it'} again from Edit.` : '';
+      onDone((
         lostOwed
           ? 'Received, but this database cannot mark it as not paid yet, so the books treat it as own money. Run Provision, then correct the spend.'
           : lostSource
@@ -1072,8 +1097,8 @@ export function ExpenseModal({
           ? `Spend recorded, but ${stockFailures} item${stockFailures > 1 ? 's' : ''} did not reach stock`
           : filledLines.length
             ? `${receive ? 'Received' : 'Spend recorded and'} ${filledLines.length} item${filledLines.length > 1 ? 's' : ''} ${receive ? 'into' : 'added to'} ${into || 'stock'}${payLater ? ', owed to the supplier' : ''}.${orderWords}`
-            : 'Spend recorded',
-      );
+            : 'Spend recorded'
+      ) + lostWords);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not record that.');
     } finally {
@@ -1562,22 +1587,32 @@ export function ExpenseModal({
       {/* Not offered on a correction: the photo already attached is the one
           taken when the money changed hands, and replacing it from a form
           headed "correct this" is how the original disappears. */}
-      <Field label="Receipt" hidden={!!editing} hint="Optional. Take a photo of it now if there is one.">
-        {receipt ? (
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <span className="small">{receipt.name}</span>
-            <Button size="sm" variant="ghost" onClick={() => setReceipt(null)}>Remove</Button>
+      <Field
+        label={editing ? 'Add files' : 'Receipt and other files'}
+        hint={editing
+          ? `Optional. ${already.length ? `It has ${already.length} already, which stay.` : 'It has none yet.'} Add an invoice, a delivery note, another page.`
+          : `Optional. Take a photo of the receipt now if there is one, and add an invoice or a delivery note too. Up to ${SPEND_MAX_FILES}.`}
+      >
+        {receipts.length > 0 && (
+          <div style={{ display: 'grid', gap: '0.25rem', marginBottom: '0.4rem' }}>
+            {receipts.map((r, i) => (
+              <div key={`${r.name}-${i}`} className="row" style={{ justifyContent: 'space-between' }}>
+                <span className="small">{i === 0 && !already.length ? 'Receipt: ' : ''}{r.name}</span>
+                <Button size="sm" variant="ghost" onClick={() => setReceipts((all) => all.filter((_, j2) => j2 !== i))}>Remove</Button>
+              </div>
+            ))}
           </div>
-        ) : (
+        )}
+        {already.length + receipts.length < SPEND_MAX_FILES && (
           <input
+            key={receipts.length}
             type="file"
+            multiple
             accept="image/*,application/pdf"
-            capture="environment"
             onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (!file) return;
-              if (file.size > 10 * 1024 * 1024) { setError('That photo is over 10MB. Take a smaller one.'); return; }
-              setReceipt({ file, name: file.name });
+              const picked = [...(e.target.files ?? [])];
+              if (picked.some((f) => f.size > 10 * 1024 * 1024)) { setError('A file is over 10MB. Take a smaller photo.'); return; }
+              setReceipts((all) => [...all, ...picked.map((file) => ({ file, name: file.name }))].slice(0, SPEND_MAX_FILES - already.length));
             }}
           />
         )}

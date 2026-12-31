@@ -78,6 +78,22 @@ export function spendFrom(s: OutSpend, methodKind?: string | null): OutFrom {
   return s.from_takings === false ? 'own' : 'drawer';
 }
 
+/** At most this many files on one spend, the receipt included. */
+export const SPEND_MAX_FILES = 10;
+
+/**
+ * Every file on a spend, the receipt first: receipt_file_id, then the
+ * attachments, each once. Old rows have only the receipt.
+ */
+export function spendFiles(s: { receipt_file_id?: string | null; attachments?: string | null }): string[] {
+  let more: string[] = [];
+  try {
+    const v = JSON.parse(s.attachments || '[]');
+    more = Array.isArray(v) ? v.map(String) : [];
+  } catch { /* an unreadable list is no extra files */ }
+  return [...new Set([s.receipt_file_id || '', ...more].filter(Boolean))];
+}
+
 /**
  * When a spend happened, for the list: the day it was paid, at midday so no
  * timezone pushes it onto the day before, or when it was recorded for rows

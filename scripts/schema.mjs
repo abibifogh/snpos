@@ -1642,6 +1642,10 @@ export const COLLECTIONS = [
       // fall back to when they were recorded. The books stay dated as recorded,
       // so a back-dated spend never lands in a closed period.
       ['spent_on', 's', 10, false],
+      // More files beside the receipt, as JSON: file ids in the receipts
+      // bucket. receipt_file_id stays the first, so everything that reads one
+      // receipt still finds it. See spendFiles.
+      ['attachments', 's', 2000, false, '[]'],
       ['paid_amount', 'i', null, false, 0],
       ['paid_at', 's', 40, false],
       ['paid_via', 's', 20, false],
