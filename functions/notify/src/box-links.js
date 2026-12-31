@@ -405,6 +405,8 @@ export async function recordReport(ctx, { box, report, lines, items, supplier, s
     kind: stocked.length && shelved.length ? 'stock' : 'overhead',
     source: 'box',
     imprest_float_id: box.$id,
+    // The day the holder said it was bought: what the spends list shows.
+    spent_on: report.bought_on || now.toISOString().slice(0, 10),
     receipt_file_id: report.receipt_file_id || '',
     created_by: ACTOR,
     approval_status: 'approved',

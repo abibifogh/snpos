@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { moneyOutRows, spendFrom, inPeriod, outFilter, outFilters, outTotal, periodStart } from '../money-out.ts';
+import { moneyOutRows, spendFrom, inPeriod, outFilter, outFilters, outTotal, periodStart, spendAt } from '../money-out.ts';
 
 const spend = (o: Record<string, unknown>) => ({ $id: 's', $createdAt: '2026-10-12T10:40:00Z', amount: 1000, approval_status: 'approved', ...o });
 
@@ -45,4 +45,17 @@ test('a week starts on Monday, a month on the first', () => {
   const rows = moneyOutRows([spend({ $id: 'old', $createdAt: new Date(2026, 9, 10).toISOString() }), spend({ $id: 'new', $createdAt: new Date(2026, 9, 13).toISOString() })], []);
   assert.deepEqual(inPeriod(rows, 'week', sat).map((r) => r.id), ['new']);
   assert.equal(inPeriod(rows, 'month', sat).length, 2);
+});
+
+test('a spend is listed on the day it was paid, not the day it was typed in', () => {
+  const rows = moneyOutRows([
+    { $id: 'late', $createdAt: '2026-12-30T10:00:00.000+00:00', spent_on: '2026-11-28', amount: 500, source: 'box', imprest_float_id: 'b' },
+    { $id: 'today', $createdAt: '2026-12-30T09:00:00.000+00:00', spent_on: '2026-12-30', amount: 300 },
+    { $id: 'old', $createdAt: '2026-12-15T09:00:00.000+00:00', amount: 200 },
+  ], []);
+  assert.deepEqual(rows.map((r) => [r.id, r.at.slice(0, 10)]), [['today', '2026-12-30'], ['old', '2026-12-15'], ['late', '2026-11-28']],
+    'sorted by the day paid; an older row with no day falls back to when it was recorded');
+  const december = inPeriod(rows, 'month', new Date(2026, 11, 31, 12));
+  assert.deepEqual(december.map((r) => r.id), ['today', 'old'], "November's market run typed in on 30 December belongs to November");
+  assert.equal(spendAt({ $createdAt: '2026-12-30T10:00:00.000+00:00', spent_on: 'not a day' }), '2026-12-30T10:00:00.000+00:00');
 });

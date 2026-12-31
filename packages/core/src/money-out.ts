@@ -35,6 +35,8 @@ export const OUT_STATE_WORDS: Record<OutState, { label: string; tone: 'ok' | 'wa
 export interface OutSpend {
   $id: string;
   $createdAt: string;
+  /** The day it was paid, YYYY-MM-DD; blank on older rows. See spendDay. */
+  spent_on?: string | null;
   amount: number;
   payee?: string;
   module?: string;
@@ -76,6 +78,14 @@ export function spendFrom(s: OutSpend, methodKind?: string | null): OutFrom {
   return s.from_takings === false ? 'own' : 'drawer';
 }
 
+/**
+ * When a spend happened, for the list: the day it was paid, at midday so no
+ * timezone pushes it onto the day before, or when it was recorded for rows
+ * from before the day was asked.
+ */
+export const spendAt = (s: Pick<OutSpend, 'spent_on' | '$createdAt'>): string =>
+  s.spent_on && /^\d{4}-\d{2}-\d{2}$/.test(s.spent_on) ? `${s.spent_on}T12:00:00` : s.$createdAt;
+
 const spendState = (s: OutSpend): OutState =>
   s.approval_status === 'rejected' ? 'refused' : s.approval_status === 'pending' ? 'waiting' : 'approved';
 
@@ -88,7 +98,7 @@ export function moneyOutRows(
     ...spends.map((s) => ({
       id: s.$id,
       kind: 'spend' as const,
-      at: s.$createdAt,
+      at: spendAt(s),
       amount: s.amount,
       from: spendFrom(s, opts.methodKind?.(s.paid_from_method_id ?? '')),
       state: spendState(s),

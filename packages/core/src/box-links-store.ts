@@ -226,6 +226,7 @@ export async function applyBoxEdit(id: string, userId: string): Promise<{ moved:
       ].filter(Boolean).join(' · ').slice(0, 500),
       kind: edit.lines.some((l) => l.ingredient_id) ? 'stock' : 'overhead',
       receipt_file_id: expense.receipt_file_id || edit.files[0] || '',
+      ...(edit.boughtOn ? { spent_on: edit.boughtOn } : {}),
     };
     await saveDropping('shift_expenses', expenseId, changes);
     void logSpendChange({

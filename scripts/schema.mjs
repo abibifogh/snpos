@@ -1636,6 +1636,12 @@ export const COLLECTIONS = [
       // When the supplier wants it by, and what has been paid so far: a bill
       // can be paid in parts. paid_at is set once it is paid in full.
       ['due_on', 's', 10, false],
+      // The day the money was actually paid, YYYY-MM-DD, which is not always
+      // the day it was typed in: a market run on Tuesday recorded on Thursday.
+      // What the list shows, sorts and filters by. Blank on older rows, which
+      // fall back to when they were recorded. The books stay dated as recorded,
+      // so a back-dated spend never lands in a closed period.
+      ['spent_on', 's', 10, false],
       ['paid_amount', 'i', null, false, 0],
       ['paid_at', 's', 40, false],
       ['paid_via', 's', 20, false],

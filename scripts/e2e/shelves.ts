@@ -511,7 +511,7 @@ console.log('\n=== J5 — A holder changes a sent spend: nothing moves until an 
   const total = (id: string) => (__all('ingredients') as any[]).find((i) => i.$id === id)?.current_qty;
   results.push(['J5 and the levels and totals follow', ok('levels', [lvl('lime'), total('lime'), lvl('club'), total('club'), total('tonic')], [8, 8, 6, 6, 72])]);
   const spend = (__all('shift_expenses') as any[]).find((e) => e.$id === 'e1');
-  results.push(['J5 the spend is corrected, with the reason in its note', ok('spend', [spend.amount, /changed: 8 limes, and 6 Club I forgot/.test(spend.note), spend.receipt_file_id], [23400, true, 'f1'])]);
+  results.push(['J5 the spend is corrected, with the reason in its note', ok('spend', [spend.amount, /changed: 8 limes, and 6 Club I forgot/.test(spend.note), spend.receipt_file_id, spend.spent_on], [23400, true, 'f1', '2026-12-01'])]);
   const box = (__all('imprest_movements') as any[]).filter((m) => m.float_id === 'bx').reduce((s, m) => s + m.amount, 0);
   results.push(['J5 the box comes down by the difference', ok('box', box, 50000 - 23400)]);
   const r1 = (__all('box_reports') as any[]).find((r) => r.$id === 'r1');

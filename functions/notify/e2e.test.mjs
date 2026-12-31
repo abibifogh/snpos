@@ -153,9 +153,11 @@ const reset = (profiles) => {
   vouchers = { d1: { ...VOUCHER } };
 };
 
+// Ends a year from whenever the tests run: a fixed day expired on itself and
+// took the voucher tests down with it.
 const VOUCHER = {
   $id: 'd1', name: 'Friends & Family', code: 'fandf30', kind: 'percent', value: 3000,
-  min_order_total: 5_000, ends_at: '2026-12-31', active: true, used_count: 0,
+  min_order_total: 5_000, ends_at: `${new Date().getFullYear() + 1}-12-31`, active: true, used_count: 0,
 };
 
 test('a booking tells the house and the guest', async () => {
