@@ -236,3 +236,19 @@ test('a change must say why, change something, and be one of this box\'s spends'
   assert.equal((await call(w, '/box/edit', { ...base, reason: 'Try again', lines: [{ ingredient_id: 'lime', qty: 1, unit_price: 100 }] })).status, 409, 'a refused spend is not changed');
   assert.match(editProblem({ reportedBy: 'Esi', supplierId: 's1', lines: [{ ingredient_id: 'a', name: 'A', qty: 1, unit_price: 100, total: 100 }], reason: 'x' }, { supplierId: 's1', lines: [] }, '2026-12-01'), /what changed/);
 });
+
+test('several receipts: the first is the receipt, the rest go with the spend as attachments', async () => {
+  const w = world();
+  const jpeg = (t) => ({ mime: 'image/jpeg', data: Buffer.from(t).toString('base64') });
+  const r = await call(w, '/box/report', report({ receipts: [jpeg('front'), jpeg('back'), { mime: 'application/pdf', data: Buffer.from('inv').toString('base64') }] }));
+  assert.equal(r.status, 200);
+  const kept = w.tables.box_reports[0];
+  assert.equal(kept.receipt_file_id, 'f1');
+  assert.deepEqual(JSON.parse(kept.files), ['f2', 'f3']);
+  const spend = w.tables.shift_expenses[0];
+  assert.equal(spend.receipt_file_id, 'f1');
+  assert.deepEqual(JSON.parse(spend.attachments), ['f2', 'f3']);
+  const tooMany = await call(w, '/box/report', report({ supplierId: '', payee: 'Elsewhere', receipts: Array.from({ length: 6 }, (_, i) => jpeg(`p${i}`)) }));
+  assert.equal(tooMany.status, 400);
+  assert.match(tooMany.body.error, /At most 5 files/);
+});

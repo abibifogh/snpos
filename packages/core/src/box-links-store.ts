@@ -7,6 +7,7 @@ import { purchaseLocation } from './locations';
 import { settleBoxSpend } from './imprest';
 import { logSpendChange, spendSnapshot } from './spend-decide';
 import { buyOptions } from './packs';
+import { spendFiles } from './money-out';
 
 /**
  * Making a box's link, and deciding what is reported through it. The rules are
@@ -226,6 +227,11 @@ export async function applyBoxEdit(id: string, userId: string): Promise<{ moved:
       ].filter(Boolean).join(' · ').slice(0, 500),
       kind: edit.lines.some((l) => l.ingredient_id) ? 'stock' : 'overhead',
       receipt_file_id: expense.receipt_file_id || edit.files[0] || '',
+      // The documents sent with the change join the spend's files.
+      attachments: JSON.stringify(
+        [...spendFiles(expense as { receipt_file_id?: string; attachments?: string }), ...edit.files]
+          .filter((f, i, all) => f !== (expense.receipt_file_id || edit.files[0]) && all.indexOf(f) === i),
+      ),
       ...(edit.boughtOn ? { spent_on: edit.boughtOn } : {}),
     };
     await saveDropping('shift_expenses', expenseId, changes);

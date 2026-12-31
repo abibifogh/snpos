@@ -6,7 +6,7 @@ import {
   formatMoney, downloadUrl, deleteFile, Query,
   isPostableExpenseAccount, expenseMethodsFor, expenseSides,
   defaultExpenseSide, MODULE_LABELS, modulesOf, spendWords, dateWords, logSpendChange, spendSnapshot,
-  moneyOutRows, inPeriod, outFilter, outFilters, outTotal, OUT_STATE_WORDS, OUT_FROM_WORDS, canOpen, areasOf } from '@snpos/core';
+  moneyOutRows, inPeriod, outFilter, outFilters, outTotal, OUT_STATE_WORDS, OUT_FROM_WORDS, canOpen, areasOf, spendFiles } from '@snpos/core';
 import type {
   Module, Doc, ExpenseCategoryDoc, ImprestFloatDoc, Settings, ShiftExpense,
   OutFilter, OutPeriod, OutPayout, OutRow,
@@ -190,7 +190,9 @@ export function ExpensesPage() {
         }),
       });
       await Promise.all(items.map((i) => db.deleteDocument(DB_ID, 'expense_items', i.$id).catch(() => undefined)));
-      if (row.receipt_file_id) await deleteFile(row.receipt_file_id, 'receipt', settings).catch(() => undefined);
+      for (const f of spendFiles(row as { receipt_file_id?: string; attachments?: string })) {
+        await deleteFile(f, 'receipt', settings).catch(() => undefined);
+      }
       await load();
       toast('Deleted');
     } catch (e) {
@@ -348,9 +350,14 @@ export function ExpensesPage() {
                           <td><Badge tone={state.tone}>{state.label}</Badge></td>
                           <td>
                             {!r ? null : r.receipt_file_id ? (
-                              <a href={downloadUrl(r.receipt_file_id, 'receipt', settings)} target="_blank" rel="noreferrer">
-                                View
-                              </a>
+                              <>
+                                <a href={downloadUrl(r.receipt_file_id, 'receipt', settings)} target="_blank" rel="noreferrer">
+                                  View
+                                </a>
+                                {spendFiles(r as { receipt_file_id?: string; attachments?: string }).length > 1 && (
+                                  <span className="small dim"> +{spendFiles(r as { receipt_file_id?: string; attachments?: string }).length - 1}</span>
+                                )}
+                              </>
                             ) : (
                               <Badge tone="warn">None</Badge>
                             )}

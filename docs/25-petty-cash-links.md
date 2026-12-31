@@ -43,7 +43,7 @@ The address is `<admin app>/#/box/<code>`. It is answered before the sign-in scr
   - the line total and the overall total, worked out automatically.
   - Things not on the stock list (a taxi, a repair) go on a report of their own. Mixing them with stock items is refused, because a spend keeps either items or an un-itemised amount, not both.
 - **Note.** Optional.
-- **Receipt photo.** Optional. It is shrunk to 1600 pixels before sending. A PDF also works.
+- **Receipt and other files.** Optional, up to five: the receipt, an invoice, a delivery note. Photos are shrunk to 1600 pixels before sending; PDFs also work. The first is kept as the spend's receipt, the rest as its attachments.
 - **Sent from this box.** The last 15 reports, each marked waiting, recorded or refused with the reason.
 
 A box that serves every side asks which side the spend was for.

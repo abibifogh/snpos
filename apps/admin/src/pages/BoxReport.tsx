@@ -93,7 +93,8 @@ export function BoxReportPage({ token }: { token: string }) {
   const [boughtOn, setBoughtOn] = useState(today());
   const [lines, setLines] = useState<ReportDraftLine[]>([blankLine()]);
   const [note, setNote] = useState('');
-  const [receipt, setReceipt] = useState<File | null>(null);
+  /** The receipt first, then anything else that backs it up. Up to EDIT_MAX_FILES. */
+  const [receipts, setReceipts] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState<{ total: number; recorded: boolean; edit?: boolean } | null>(null);
@@ -134,7 +135,7 @@ export function BoxReportPage({ token }: { token: string }) {
     : reportProblem(asSent, today())) ?? (!side ? 'Choose which side it was for.' : null);
 
   const clearForm = () => {
-    setVendor(''); setPayee(''); setLines([blankLine()]); setNote(''); setReceipt(null); setBoughtOn(today());
+    setVendor(''); setPayee(''); setLines([blankLine()]); setNote(''); setReceipts([]); setBoughtOn(today());
     setReason(''); setDocs([]); setEditing(null);
   };
 
@@ -198,7 +199,8 @@ export function BoxReportPage({ token }: { token: string }) {
         await load();
         return;
       }
-      const photo = receipt ? await receiptData(receipt).catch(() => null) : null;
+      const photos = (await Promise.all(receipts.map((f) => receiptData(f).catch(() => null))))
+        .filter((f): f is { mime: string; data: string } => !!f);
       const out = await call<{ total: number; recorded?: boolean }>('/box/report', {
         token,
         reportedBy: reportedBy.trim(),
@@ -208,7 +210,7 @@ export function BoxReportPage({ token }: { token: string }) {
         payee: vendor === OTHER ? payee.trim() : '',
         lines: sent_,
         note: note.trim(),
-        ...(photo ? { receipt: photo } : {}),
+        ...(photos.length ? { receipts: photos } : {}),
       });
       setSent({ total: out.total, recorded: out.recorded !== false });
       clearForm();
@@ -373,8 +375,25 @@ export function BoxReportPage({ token }: { token: string }) {
               </Field>
             </>
           ) : (
-            <Field label="Receipt photo (optional)">
-              <input aria-label="Receipt" type="file" accept="image/*,application/pdf" onChange={(e) => setReceipt(e.target.files?.[0] ?? null)} />
+            <Field label={`Receipt and other files (optional, up to ${EDIT_MAX_FILES})`}>
+              <input
+                aria-label="Receipt"
+                type="file"
+                multiple
+                accept="image/*,application/pdf"
+                key={receipts.length}
+                onChange={(e) => setReceipts((all) => [...all, ...(e.target.files ?? [])].slice(0, EDIT_MAX_FILES))}
+              />
+              {receipts.length > 0 && (
+                <div style={{ display: 'grid', gap: '0.2rem', marginTop: '0.3rem' }}>
+                  {receipts.map((f, i) => (
+                    <div key={`${f.name}-${i}`} className="row" style={{ justifyContent: 'space-between' }}>
+                      <span className="small">{i === 0 ? 'Receipt: ' : ''}{f.name}</span>
+                      <Button size="sm" variant="ghost" onClick={() => setReceipts((all) => all.filter((_, j) => j !== i))}>Remove</Button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </Field>
           )}
 

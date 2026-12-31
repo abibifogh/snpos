@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { moneyOutRows, spendFrom, inPeriod, outFilter, outFilters, outTotal, periodStart, spendAt } from '../money-out.ts';
+import { moneyOutRows, spendFrom, inPeriod, outFilter, outFilters, outTotal, periodStart, spendAt, spendFiles } from '../money-out.ts';
 
 const spend = (o: Record<string, unknown>) => ({ $id: 's', $createdAt: '2026-10-12T10:40:00Z', amount: 1000, approval_status: 'approved', ...o });
 
@@ -58,4 +58,11 @@ test('a spend is listed on the day it was paid, not the day it was typed in', ()
   const december = inPeriod(rows, 'month', new Date(2026, 11, 31, 12));
   assert.deepEqual(december.map((r) => r.id), ['today', 'old'], "November's market run typed in on 30 December belongs to November");
   assert.equal(spendAt({ $createdAt: '2026-12-30T10:00:00.000+00:00', spent_on: 'not a day' }), '2026-12-30T10:00:00.000+00:00');
+});
+
+test("a spend's files: the receipt first, then the rest, each once", () => {
+  assert.deepEqual(spendFiles({ receipt_file_id: 'r', attachments: '["a","r","b"]' }), ['r', 'a', 'b']);
+  assert.deepEqual(spendFiles({ receipt_file_id: 'r' }), ['r'], 'an older spend has only its receipt');
+  assert.deepEqual(spendFiles({ attachments: '["a"]' }), ['a']);
+  assert.deepEqual(spendFiles({ receipt_file_id: '', attachments: 'not json' }), []);
 });

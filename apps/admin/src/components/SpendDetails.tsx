@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Badge, Button, Modal, Notice, Spinner } from '@snpos/ui';
 import { db, DB_ID, listAll, Query, humanError } from '../lib';
 import {
-  loadStaffNames, nameFrom, loadPaymentMethods, spendHistory, spendWords, downloadUrl, dateTimeWords, MODULE_LABELS, dateWords, spendAt,
+  loadStaffNames, nameFrom, loadPaymentMethods, spendHistory, spendWords, downloadUrl, dateTimeWords, MODULE_LABELS, dateWords, spendAt, spendFiles,
   offWords,
 } from '@snpos/core';
 import type { SpendAudit, SpendHistoryRow, Settings, Module } from '@snpos/core';
@@ -28,6 +28,7 @@ interface SpendRow {
   from_takings?: boolean;
   source?: string;
   receipt_file_id?: string;
+  attachments?: string;
   created_by?: string;
   approved_by?: string;
   approval_status?: string;
@@ -132,8 +133,16 @@ export function SpendDetailsModal({ expenseId, settings, onClose }: {
                 {spend.approved_by && <span className="small dim"> by {who(spend.approved_by)}</span>}
               </>
             ))}
-            {fact('Receipt', spend.receipt_file_id
-              ? <a href={downloadUrl(spend.receipt_file_id, 'receipt', settings)} target="_blank" rel="noreferrer">View the photo</a>
+            {fact(spendFiles(spend).length > 1 ? 'Receipt and files' : 'Receipt', spendFiles(spend).length
+              ? (
+                <span className="row row-wrap" style={{ gap: '0.5rem' }}>
+                  {spendFiles(spend).map((f, i) => (
+                    <a key={f} href={downloadUrl(f, 'receipt', settings)} target="_blank" rel="noreferrer">
+                      {i === 0 ? 'Receipt' : `File ${i + 1}`}
+                    </a>
+                  ))}
+                </span>
+              )
               : <Badge tone="warn">None</Badge>)}
           </div>
 

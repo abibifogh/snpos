@@ -277,9 +277,16 @@ export async function keepReport(ctx, body, { now = new Date(), storage, makeFil
     && now.getTime() - new Date(r.$createdAt).getTime() < 120_000);
   if (twice) return { report: twice, again: true, recorded: twice.status === 'recorded' };
 
-  const receiptFileId = await storeReceipt({
-    storage, makeFile, settings, receipt: body?.receipt, key: `box-${box.$id}-${now.getTime()}`, log,
-  });
+  // The receipt and anything else sent with it: the first is the receipt, the rest are kept beside it.
+  if (body?.receipts !== undefined && !Array.isArray(body.receipts)) throw fail('The receipts must be a list.', 400);
+  const sentFiles = [...(body?.receipts || []), ...(body?.receipt ? [body.receipt] : [])].slice(0, MAX_FILES + 1);
+  if (sentFiles.length > MAX_FILES) throw fail(`At most ${MAX_FILES} files on one spend.`, 400);
+  const kept = [];
+  for (const [i, receipt] of sentFiles.entries()) {
+    const id = await storeReceipt({ storage, makeFile, settings, receipt, key: `box-${box.$id}-${now.getTime()}-${i}`, log });
+    if (id) kept.push(id);
+  }
+  const receiptFileId = kept[0] || '';
 
   const report = await ctx.db.createDocument(ctx.DB_ID, 'box_reports', ctx.newId(), {
     venue_id: VENUE,
@@ -294,6 +301,7 @@ export async function keepReport(ctx, body, { now = new Date(), storage, makeFil
     total,
     note: clip(body?.note, 1000),
     receipt_file_id: receiptFileId || '',
+    files: JSON.stringify(kept.slice(1)),
     reported_by: clip(body?.reportedBy, 120),
   });
 
@@ -408,6 +416,8 @@ export async function recordReport(ctx, { box, report, lines, items, supplier, s
     // The day the holder said it was bought: what the spends list shows.
     spent_on: report.bought_on || now.toISOString().slice(0, 10),
     receipt_file_id: report.receipt_file_id || '',
+    // Anything else sent with it, beside the receipt. See spendFiles in core.
+    attachments: JSON.stringify(readList(report.files)),
     created_by: ACTOR,
     approval_status: 'approved',
     approved_by: ACTOR,
