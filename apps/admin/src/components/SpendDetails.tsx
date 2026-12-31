@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Badge, Button, Modal, Notice, Spinner } from '@snpos/ui';
 import { db, DB_ID, listAll, Query, humanError } from '../lib';
 import {
-  loadStaffNames, nameFrom, loadPaymentMethods, spendHistory, spendWords, downloadUrl, dateTimeWords, MODULE_LABELS,
+  loadStaffNames, nameFrom, loadPaymentMethods, spendHistory, spendWords, downloadUrl, dateTimeWords, MODULE_LABELS, dateWords, spendAt,
   offWords,
 } from '@snpos/core';
 import type { SpendAudit, SpendHistoryRow, Settings, Module } from '@snpos/core';
@@ -11,6 +11,8 @@ import { useMoney } from '../session';
 interface SpendRow {
   $id: string;
   $createdAt: string;
+  /** The day it was paid; blank on older rows. See spendAt. */
+  spent_on?: string;
   $updatedAt?: string;
   venue_id?: string;
   shift_id?: string;
@@ -114,6 +116,7 @@ export function SpendDetailsModal({ expenseId, settings, onClose }: {
       {!spend ? (!error && <Spinner />) : (
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(11rem, 1fr))', gap: '0.9rem', marginBottom: '1rem' }}>
+            {fact('Paid on', dateWords(spendAt(spend)))}
             {fact('Recorded by', who(spend.created_by))}
             {fact('Recorded', dateTimeWords(spend.$createdAt))}
             {fact('Shift', extras.shift || (spend.shift_id ? '—' : 'Not on a shift'))}

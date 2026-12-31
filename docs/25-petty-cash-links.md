@@ -75,7 +75,8 @@ Two paths on the notify function, in `functions/notify/src/box-links.js`. Both t
    - `source: box`, `imprest_float_id` set to the box, `from_takings: false`;
    - `approval_status: approved`;
    - the first enabled cash method (or, failing that, the first enabled method) as how it was paid;
-   - the category from the first item, the vendor, the receipt, and a note saying who reported it, from which link, and the day it was bought.
+   - the category from the first item, the vendor, the receipt, and a note saying who reported it, from which link, and the day it was bought;
+   - `spent_on` set to the day it was bought, which is what Money out lists, sorts and filters it by.
 3. **The box's movement**: the total, going out.
 4. **Each stocked item** to the side's store room (or its first place), with the level, the total and the average cost updated. The same rules as `receiveStock` and `adjustLevel` in core.
 

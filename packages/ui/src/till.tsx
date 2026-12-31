@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Field, FormError, Input, Modal, Notice, Select, Textarea } from './components';
 import {
-  db, DB_ID, ID, saveDropping, formatMoney, parseMoney, toInput, loadIngredients, loadPaymentMethods,
+  db, DB_ID, ID, saveDropping, formatMoney, parseMoney, toInput, loadIngredients, loadPaymentMethods, dayOf,
   PAID_TO_KINDS, payeeLabel, legacyExpenseCategory, loadPaidToOptions, receiveStock, uploadFile,
   buyOptions, convertPurchase, describePurchase, hasPack, categoriesForSide, canSeePrivateExpenses,
   expenseMethodsFor, mayComeFromShift, recomputeClosedShift, recordHandover, handoversForShift, HANDOVER_DESTINATIONS, destinationLabel,
@@ -155,6 +155,8 @@ export function ExpenseModal({
    * the approval. `onSaved` marks the report recorded. See box-links.ts.
    */
   fromReport?: {
+    /** The day the holder said it was bought. */
+    boughtOn?: string;
     supplierId?: string;
     payee?: string;
     lines: DraftLine[];
@@ -206,6 +208,18 @@ export function ExpenseModal({
   const [staffId, setStaffId] = useState(editing?.paid_to_staff_id ?? '');
   const [payee, setPayee] = useState(editing?.paid_to_kind === 'supplier' ? '' : editing?.payee ?? '');
   const [noteText, setNoteText] = useState(editing?.note ?? '');
+  /**
+   * The day the money was paid. Today unless somebody says otherwise: a market
+   * run on Tuesday typed in on Thursday is Tuesday's. A correction keeps the
+   * day it had, or the day it was recorded for a row from before the day was
+   * asked. See spendAt.
+   */
+  const [spentOn, setSpentOn] = useState<string>(() => {
+    const kept = (editing as { spent_on?: string } | null)?.spent_on;
+    if (kept) return kept;
+    const at = (editing as { $createdAt?: string } | null)?.$createdAt;
+    return dayOf(at ? new Date(at) : new Date());
+  });
   /**
    * Was this paid with money taken during the shift?
    *
@@ -447,6 +461,7 @@ export function ExpenseModal({
     if (first?.expense_category_key) setCategoryKey(first.expense_category_key);
     if (fromReport.amountText) setAmountText(fromReport.amountText);
     setNoteText(fromReport.note);
+    if (fromReport.boughtOn) setSpentOn(fromReport.boughtOn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fromReport, usedReport, loaded]);
 
@@ -808,6 +823,7 @@ export function ExpenseModal({
           postExpense — and it is what the box's own balance is rebuilt from.
         */
         imprest_float_id: payLater || byFloat ? '' : chosenBox?.$id ?? '',
+        spent_on: spentOn,
       };
 
       /**
@@ -1601,6 +1617,9 @@ export function ExpenseModal({
         </Notice>
       )}
 
+      <Field label="Day paid" hint="The day the money went out, if it was not today.">
+        <Input type="date" value={spentOn} max={dayOf(new Date())} onChange={(e) => setSpentOn(e.target.value || dayOf(new Date()))} style={{ maxWidth: '12rem' }} />
+      </Field>
       <Field label="Note" hint="Optional.">
         <Textarea value={noteText} onChange={(e) => setNoteText(e.target.value)} />
       </Field>

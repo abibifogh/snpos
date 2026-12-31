@@ -708,6 +708,7 @@ export function WaitingPage() {
             askPaidFrom={false}
             fromFloatId={report.float_id}
             fromReport={{
+              boughtOn: report.bought_on,
               supplierId: report.supplier_id,
               payee: report.payee,
               lines: fill.lines,

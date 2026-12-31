@@ -136,6 +136,7 @@ test('a report is recorded at once, out of the box, the way the till records a s
     [20700, 'box', 'bx', false, 'approved', 'cash', 's1', 'drinks', 'stock'],
   );
   assert.match(spend.note, /^Reported by Esi Test from the Bar petty cash link, bought 2026-12-01/);
+  assert.equal(spend.spent_on, '2026-12-01', 'listed on the day it was bought, not the day it was sent');
   assert.deepEqual(w.tables.expense_items.map((i) => [i.expense_id === spend.$id, i.name_snapshot, i.qty, i.unit_cost, i.line_total]), [
     [true, 'Tonic water', 48, 400, 19200],
     [true, 'Limes', 10, 150, 1500],
