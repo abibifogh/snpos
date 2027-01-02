@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, Select, Spinner, Textarea, useToast } from '@snpos/ui';
 import {
-  loadSuspense, traceSuspense, ensureSuspense, loadParkCandidates, parkChosen, suspenseWords, traceProblem,
+  loadSuspense, traceSuspense, ensureSuspense, loadParkCandidates, parkChosen, suspenseWords, traceProblem, lastMonthKey,
   loadLocations, openIn, purchaseLocation, saleLocation, dateTimeWords, loadStaffNames, nameFrom, canOpen,
 } from '@snpos/core';
 import type { SuspenseItem, ParkCandidate, StockLocation, Module, TraceHow } from '@snpos/core';
@@ -303,7 +303,7 @@ const monthWindow = (month: string) => {
  */
 function ParkMonthModal({ userId, onClose, onDone }: { userId: string; onClose: () => void; onDone: () => Promise<void> }) {
   const toast = useToast();
-  const [month, setMonth] = useState('2026-11');
+  const [month, setMonth] = useState(() => lastMonthKey());
   const [rows, setRows] = useState<ParkCandidate[] | null>(null);
   const [names, setNames] = useState<Record<string, { name: string; unit: string }>>({});
   const [codes, setCodes] = useState<Record<string, string>>({});

@@ -103,6 +103,16 @@ export interface ParkCandidate {
 }
 
 /**
+ * The month before this one, as YYYY-MM: where parking after the fact opens.
+ * The month somebody is tidying up is nearly always the one just ended, and
+ * January's is December of the year before.
+ */
+export function lastMonthKey(now: Date = new Date()): string {
+  const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
  * A window's surpluses that have not been parked yet, for parking after the
  * fact. Oldest first.
  */

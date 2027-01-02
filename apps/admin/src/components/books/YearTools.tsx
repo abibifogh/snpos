@@ -4,8 +4,8 @@ import {
   taxReturn, TAX_ACCOUNTS, postTaxRemitted, yearEndLines, yearStart, openingLines, isClosingEntry,
   closeYear, postOpeningBalances, loadRecurring, saveRecurring, setRecurringActive, deleteRecurring,
   ACCOUNTS, parseMoney, toInput, writeXlsx, XLSX_TYPE, downloadFile, buildReportHtml, openPrintable, humanError,
-  entryProblem, openAccounts, brandColour } from '@snpos/core';
-import type { AccountRow, JournalEntry, Settings, PostedLine, RecurringEntry } from '@snpos/core';
+  entryProblem, openAccounts, brandColour, closeFacts, closeChecklist, mayLock } from '@snpos/core';
+import type { AccountRow, JournalEntry, Settings, PostedLine, RecurringEntry, CloseItem } from '@snpos/core';
 import type { Lines } from './BookReports';
 import { closingEntries } from './BookReports';
 
@@ -346,6 +346,26 @@ export function YearEnd({ accounts, lines, entries, money, venueId, userId, onCh
   const plan = useMemo(() => yearEndLines(accounts, lines as PostedLine[], { from, to, retained: ACCOUNTS.retainedEarnings, exclude }), [accounts, lines, from, to, exclude]);
   const closed = entries.filter(isClosingEntry).map((e) => e.date.slice(0, 10)).sort();
 
+  /**
+   * The month-close list for the last day of the year, read afresh when the
+   * date changes. Closing a year locks the books, so it waits for the same
+   * things a month does. The button stays shut while anything blocks, and
+   * closeYear checks again before it writes anything. See period-close.
+   */
+  const [items, setItems] = useState<CloseItem[] | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!to) { setItems(null); return; }
+    let live = true;
+    setItems(null);
+    setCheckError(null);
+    closeFacts(venueId || 'main', to)
+      .then((f) => { if (live) setItems(closeChecklist(f)); })
+      .catch((e) => { if (live) setCheckError(humanError(e)); });
+    return () => { live = false; };
+  }, [to, venueId, entries]);
+  const verdict = items ? mayLock(items) : null;
+
   const run = async () => {
     setBusy(true);
     try {
@@ -383,7 +403,26 @@ export function YearEnd({ accounts, lines, entries, money, venueId, userId, onCh
               ? 'Nothing earned or spent in that year to close.'
               : <>The year made a {plan.profit >= 0 ? 'profit' : 'loss'} of <strong>{money(Math.abs(plan.profit))}</strong>, from {plan.lines.length - 1} income and cost accounts.</>}
           </p>
-          {plan.lines.length > 0 && (
+          {plan.lines.length > 0 && checkError && (
+            <Notice>The checks for {to} could not be read, so the year cannot be closed yet. {checkError}</Notice>
+          )}
+          {plan.lines.length > 0 && !checkError && !verdict && <p className="small dim">Checking that {to} is ready to close…</p>}
+          {plan.lines.length > 0 && verdict && !verdict.ok && (
+            <Notice tone="warn">
+              The year cannot be closed to {to} yet. These can still change its figures:
+              <ul style={{ margin: '0.4rem 0 0', paddingLeft: '1.1rem' }}>
+                {verdict.blocking.map((b) => <li key={b.key}><strong>{b.title}.</strong> {b.detail}</li>)}
+              </ul>
+              Finish them under Close a period, then close the year.
+            </Notice>
+          )}
+          {plan.lines.length > 0 && verdict?.ok && verdict.warnings.length > 0 && (
+            <p className="small dim">
+              Still in transit, and fine to close over: {verdict.warnings.map((w) => w.title.toLowerCase()).join('; ')}.
+              Each lands in the year it happens.
+            </p>
+          )}
+          {plan.lines.length > 0 && verdict?.ok && (
             sure ? (
               <div className="row" style={{ gap: '0.5rem', alignItems: 'center' }}>
                 <span className="small">This closes the books through {to}. Reopening takes an owner.</span>

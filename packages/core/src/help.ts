@@ -523,7 +523,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
       h('Starting and closing the books'),
       list(
         'Opening balances: what each account held on the day these books start, from a balance sheet kept somewhere else. One entry; any difference goes to owner equity.',
-        'Year end: moves the year\'s profit into retained earnings and closes the books through that day. The profit and loss still shows the closed year as it was.',
+        'Year end: moves the year\'s profit into retained earnings and closes the books through that day. The profit and loss still shows the closed year as it was. It waits for the same checks as Close a period: every shift up to that day settled, no count or spend still waiting, and a trial balance that adds up. The page names what is still to do.',
       ),
       h('Bank and cash accounts'),
       p('Every bank account and the MoMo merchant wallet can be its own account, with its own balance, reconciled against its own statement. Moving money between them is a transfer: nothing earned, nothing spent. Settle up, Cash to the bank and Bills to pay ask which account when there is more than one.'),

@@ -186,6 +186,13 @@ Under Admin → Settings → Order numbers: the prefix, how many digits, and
 whether numbering runs continuously or starts again each morning. **Restart
 from here** sets the next number without touching any order already placed.
 
+An order number can only ever be used once, so Save refuses a restart that
+would give out numbers already on orders under the same prefix, and says the
+highest number used. To restart low, for a new year say, change the prefix
+first (ORD to A, or to the year), or start above that number. Starting again
+each morning is refused for the same reason: tomorrow's first order would ask
+for the number today's first order has.
+
 These get shouted across a pass. A kitchen counting to four digits forever is
 being made to work around the software rather than the other way round.
 

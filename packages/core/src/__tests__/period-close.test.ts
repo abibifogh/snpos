@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  closeChecklist, mayLock, closeProgress, lockOverWarningsWords, shiftsInPeriod,
+  closeChecklist, mayLock, closeProgress, lockOverWarningsWords, shiftsInPeriod, yearEndProblem,
 } from '../period-close.ts';
 import type { CloseFacts } from '../period-close.ts';
 
@@ -81,4 +81,31 @@ test('a side that traded and was not counted this month is named', () => {
 
 test('books that do not add up block', () => {
   assert.equal(state({ ...clean, trialBalanced: false }, 'trial'), 'block');
+});
+
+test('a year cannot be closed over anything that would still change it', () => {
+  /*
+    The year end locked the books with none of the month's checks: a December
+    shift nobody had settled, or a spend still waiting, was locked in as it
+    stood and its correction had to land in January.
+  */
+  const december = { ...clean, through: '2026-12-31', from: '2026-12-01', shifts: clean.shifts.slice(0, 2) };
+  assert.equal(yearEndProblem(closeChecklist(december), '2026-12-31'), null, 'a finished year closes');
+
+  const unsettled = {
+    ...december,
+    // Opened on the last night of the year and closed after midnight: still December's.
+    shifts: [...december.shifts, { $id: 'nye', code: 'BAR-NYE', status: 'closed', opened_at: '2026-12-31T19:00:00Z', closed_at: '2027-01-01T02:10:00Z', module: 'bar' }],
+    pendingSpends: 2,
+    pendingSpendValue: 9_000,
+  };
+  const why = String(yearEndProblem(closeChecklist(unsettled), '2026-12-31'));
+  assert.match(why, /cannot be closed to 2026-12-31 yet/);
+  assert.match(why, /every shift closed and settled/);
+  assert.match(why, /spends approved/);
+  assert.doesNotMatch(why, /counts approved/, 'only what is actually unfinished is named');
+
+  // Money in transit is named on the screen and does not refuse the year.
+  const transit = { ...december, hanging: { card: 5_000, momo: 0, tips: 700, tax: 1_200 } };
+  assert.equal(yearEndProblem(closeChecklist(transit), '2026-12-31'), null);
 });

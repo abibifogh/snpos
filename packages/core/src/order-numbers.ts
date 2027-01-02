@@ -111,3 +111,87 @@ export function prefixFor(
   if (module === 'bar') return (settings.bar_order_prefix ?? '') || house;
   return house;
 }
+
+/* ------------------------------------------- restarting, and what it can break */
+
+/** The settings that decide what the next order is called. */
+export interface NumberingSettings {
+  order_number_prefix?: string;
+  craft_order_prefix?: string;
+  bar_order_prefix?: string;
+  order_number_mode?: string;
+  order_number_next?: number;
+  order_number_reset_on?: string | null;
+}
+
+/** Every distinct run these settings count in: the house's, the bar's, the shop's. */
+export const prefixesIn = (settings: NumberingSettings): string[] =>
+  [...new Set([prefixFor(settings), prefixFor(settings, 'bar'), prefixFor(settings, 'craft')])];
+
+/** Has anything that decides the next number been changed? */
+export function numberingChanged(was: NumberingSettings | null | undefined, now: NumberingSettings): boolean {
+  const key = (s: NumberingSettings | null | undefined) => JSON.stringify([
+    prefixesIn(s ?? {}), s?.order_number_mode ?? 'continuous', Number(s?.order_number_next ?? 1),
+    s?.order_number_reset_on ? Date.parse(s.order_number_reset_on) : 0,
+  ]);
+  return key(was) !== key(now);
+}
+
+/**
+ * Why these numbering settings cannot be saved, or nothing.
+ *
+ * AN ORDER NUMBER CAN BE USED ONCE. The database enforces it per venue, and
+ * a till that asks for a number already on an order is refused, tries the
+ * next few, and then cannot ring up a sale at all. Two settings ask for
+ * exactly that:
+ *
+ *   Start again each morning.  Tomorrow's first order asks for the number
+ *   today's first order has. It works for one day.
+ *
+ *   Restart from here.  Numbering then counts only the orders placed since,
+ *   so it begins at "start counting again from", whatever is already on the
+ *   orders before it. Restarting at 1 for a new year, under the same
+ *   prefix, asks for ORD0001 again.
+ *
+ * So both are refused where they would reuse a number, and the refusal says
+ * the two ways out: a prefix of its own, or a start above the highest used.
+ *
+ * `used` is the order numbers already carrying this prefix, with when each
+ * was placed. The highest is what matters, not every one: a run with a gap
+ * in it is refused as well, because a till that meets the far side of the
+ * gap months later stops just the same.
+ */
+export function restartProblem(opts: {
+  mode?: string;
+  prefix: string;
+  startAt?: number;
+  padding?: number;
+  resetOn?: string | null;
+  used: { order_no?: string; $createdAt?: string }[];
+}): string | null {
+  if (opts.mode === 'daily') {
+    return 'Starting again each morning cannot be used. Tomorrow\'s first order would be given a number that '
+      + 'today\'s already has, and an order number can only be used once, so the tills would stop. '
+      + 'Choose "Keep counting". For lower numbers, change the prefix and restart from 1.';
+  }
+  const reset = opts.resetOn ? Date.parse(opts.resetOn) : NaN;
+  if (!Number.isFinite(reset)) return null;
+
+  let before = 0;
+  let since = 0;
+  for (const o of opts.used) {
+    const n = numberIn(o.order_no, opts.prefix);
+    const at = Date.parse(o.$createdAt ?? '');
+    if (Number.isFinite(at) && at >= reset) since = Math.max(since, n);
+    else before = Math.max(before, n);
+  }
+  // What the next order in this run will be called. See nextInRun.
+  const next = since > 0 ? since + 1 : Math.max(1, Math.round(opts.startAt ?? 1));
+  if (before < next) return null;
+
+  const show = (n: number) => formatOrderNo(opts.prefix, n, opts.padding ?? 4);
+  return `Restarting from ${show(next)} would use order numbers again: numbers up to ${show(before)} are already on orders. `
+    + 'An order number can only be used once, so the tills would stop. '
+    + `Start from ${before + 1} or higher, or change the prefix.`;
+}
+

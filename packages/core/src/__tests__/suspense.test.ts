@@ -1,7 +1,7 @@
 /** Suspense: every count's surplus parked until it is traced. Made-up names. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parkable, parkableLater, parkCandidates, suspenseWords, traceProblem, suspenseId, isSuspenseId, suspenseWaits, suspenseTodoWords } from '../suspense.ts';
+import { parkable, parkableLater, parkCandidates, suspenseWords, traceProblem, suspenseId, isSuspenseId, suspenseWaits, suspenseTodoWords, lastMonthKey } from '../suspense.ts';
 import { suspenseSince } from '../../../../functions/notify/src/follow-ups.js';
 import { openIn, saleLocation, purchaseLocation } from '../locations.ts';
 import type { SurplusCheck } from '../suspense.ts';
@@ -105,4 +105,14 @@ test('a Suspense item on To do says where it was found and what to do', () => {
   assert.match(w.detail, /Over on the Store room count \(and 1 earlier count\)/);
   assert.match(w.detail, /where it came from, or keep it as found stock/);
   assert.match(suspenseTodoWords({ name: 'Gin', unit: '', level: 2, side: 'kitchen', parks: 0 }).detail, /kitchen's Suspense/);
+});
+
+test('parking after the fact opens on last month, whatever the year', () => {
+  assert.equal(lastMonthKey(new Date(2027, 0, 1, 9, 0)), '2026-12', 'January looks back into the year before');
+  assert.equal(lastMonthKey(new Date(2027, 2, 31, 9, 0)), '2027-02', 'the 31st does not skip a short month');
+  assert.equal(lastMonthKey(new Date(2026, 11, 15, 9, 0)), '2026-11');
+  // And from the real clock: always the month before today's.
+  const now = new Date();
+  const back = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  assert.equal(lastMonthKey(), `${back.getFullYear()}-${String(back.getMonth() + 1).padStart(2, '0')}`);
 });

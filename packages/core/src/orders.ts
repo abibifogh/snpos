@@ -21,7 +21,8 @@ import { claimPlace, releasePlace } from './slot-booking';
 import { computeTotals, lineUnitPrice, lineTotal } from './pricing';
 import { formatMoney } from './money';
 // Pure, and the reason a bar can ring up a sale at all. See order-numbers.
-import { nextInRun, formatOrderNo, prefixFor } from './order-numbers';
+import { nextInRun, formatOrderNo, prefixFor, prefixesIn, numberingChanged, restartProblem } from './order-numbers';
+import type { NumberingSettings } from './order-numbers';
 // Pure, and the same rule the shift close reads. A payment that is not live is
 // not money in a drawer, wherever the question is asked from.
 import { isLivePayment } from './shift-rules';
@@ -258,6 +259,54 @@ async function nextOrderNo(
   const run = (latest.documents as unknown as Order[]).map((o) => o.order_no);
   const from = nextInRun(run, prefix, settings.order_number_next ?? 1, skip);
   return formatOrderNo(prefix, from, padding);
+}
+
+/**
+ * Why these numbering settings would stop the tills, or nothing.
+ *
+ * Asked before they are saved, and only when one of them has changed:
+ * a restart (or a start each morning) that hands out a number already on an
+ * order is refused by the database at the till, on a sale, which is the
+ * worst place to find out. See restartProblem, where the rule is.
+ *
+ * Read two ways, because no one read finds the highest number used: the
+ * newest orders under the prefix, and the largest. The newest alone misses a
+ * run that was restarted; the largest alone sorts ORD9999 above ORD10000.
+ *
+ * Every venue's orders, not one venue's: the settings are shared, so a
+ * restart restarts them all, and a number used at any of them is a number
+ * that venue's till would be refused.
+ */
+export async function orderNumberProblem(
+  was: NumberingSettings | null | undefined,
+  now: NumberingSettings & { order_number_padding?: number },
+): Promise<string | null> {
+  if (!numberingChanged(was, now)) return null;
+  for (const prefix of prefixesIn(now)) {
+    const mine = [
+      // With no prefix, "starts with" is everything; digits sort below ':'.
+      prefix ? Query.startsWith('order_no', prefix) : Query.lessThan('order_no', ':'),
+      Query.limit(100),
+    ];
+    const none = { documents: [] as unknown[] };
+    // A database without the plain index on order_no refuses these; the
+    // newest orders of any prefix are read then, as nextOrderNo does.
+    const [newest, largest] = await Promise.all([
+      db.listDocuments(DB_ID, 'orders', [...mine, Query.orderDesc('$createdAt')])
+        .catch(() => db.listDocuments(DB_ID, 'orders', [Query.orderDesc('$createdAt'), Query.limit(100)])),
+      db.listDocuments(DB_ID, 'orders', [...mine, Query.orderDesc('order_no')]).catch(() => none),
+    ]);
+    const problem = restartProblem({
+      mode: now.order_number_mode,
+      prefix,
+      startAt: now.order_number_next,
+      padding: now.order_number_padding,
+      resetOn: now.order_number_reset_on,
+      used: [...newest.documents, ...largest.documents] as unknown as Order[],
+    });
+    if (problem) return problem;
+  }
+  return null;
 }
 
 /**
