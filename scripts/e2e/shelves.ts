@@ -6,7 +6,7 @@
  * Appwrite itself.
  */
 import { __seed, __reset, __all, __missingColumns, __unreachable, setReadOnly } from './core/client.ts';
-import { postOpeningBalances } from './core/books-year-store.ts';
+import { postOpeningBalances, closeYear } from './core/books-year-store.ts';
 import { addSupplier } from './core/purchase-orders-store.ts';
 import { movedThisShift, saveServerDraft, loadServerDraft, clearServerDraft } from './core/shop-count-store.ts';
 import { shelfLines } from './core/consignment.ts';
@@ -22,7 +22,7 @@ import {
 } from './core/stock.ts';
 import { traceSuspense } from './core/suspense-store.ts';
 import { markBoxReportRecorded, refuseBoxReport, makeBoxLink, boxTokenHash, applyBoxEdit, refuseBoxEdit } from './core/box-links-store.ts';
-import { applyQuantityCorrection, createOrder, loadOpenOrders, orderItemsFor } from './core/orders.ts';
+import { applyQuantityCorrection, createOrder, loadOpenOrders, orderItemsFor, orderNumberProblem } from './core/orders.ts';
 import { unheldWords, storeCountId } from './core/bar-count.ts';
 import {
   postShift, postSettlement, postTipsPaid, postTaxRemitted, hanging, lockPeriod,
@@ -1566,6 +1566,75 @@ console.log('\n=== SR \u2014 stock asked for: from the pass to draft orders, nev
   results.push(['SR not now: nothing ordered, the reason goes back', ok('declined', [
     requestStage(bar.requests[0], bar.orders), bar.requests[0].decided_note, (__all('stock_orders') as any[]).length, (await loadAskList('main', 'bar')).low.length,
   ], ['declined', 'Market run is Thursday', 2, 1])]);
+}
+
+/* --------------------------- the year end waits for the month's own checks */
+
+console.log('\n=== YE — a year is not closed over a shift nobody has settled ===');
+{
+  __reset();
+  // Last year, whenever this runs: the year somebody closes in January.
+  const year = new Date().getFullYear() - 1;
+  const last = `${year}-12-31`;
+  __seed('settings', [{ $id: 'main', tax_rate_bp: 0 }]);
+  // Opened on the last night of the year and closed after midnight. Still that year's.
+  __seed('shifts', [{
+    $id: 'nye', venue_id: 'main', code: 'BAR-NYE', module: 'bar', status: 'closed',
+    opened_at: `${year}-12-31T19:00:00.000Z`, closed_at: `${year + 1}-01-01T02:10:00.000Z`,
+  }]);
+  const closing = [
+    { account_code: '4010', debit: 8_000, credit: 0, memo: 'Year end' },
+    { account_code: '3100', debit: 0, credit: 8_000, memo: 'Profit for the year' },
+  ];
+  const refused = await closeYear('main', { date: last, userId: 'owner' }, closing).then(() => '', (e: Error) => e.message);
+  results.push(['YE refused, in words, and nothing written', ok('refused', [
+    /cannot be closed/.test(refused), /every shift closed and settled/.test(refused),
+    (__all('journal_entries') as any[]).length, (__all('accounting_locks') as any[]).length,
+  ], [true, true, 0, 0])]);
+
+  // A spend still waiting for a decision blocks as well, once the shift is settled.
+  await db.updateDocument(DB_ID, 'shifts', 'nye', { locked_at: `${year + 1}-01-01T10:00:00.000Z` });
+  __seed('shift_expenses', [{ $id: 'sp1', venue_id: 'main', shift_id: 'nye', amount: 4_000, approval_status: 'pending' }]);
+  const waiting = await closeYear('main', { date: last, userId: 'owner' }, closing).then(() => '', (e: Error) => e.message);
+  results.push(['YE a spend still waiting refuses it too', ok('spend', [/spends approved/.test(waiting), (__all('accounting_locks') as any[]).length], [true, 0])]);
+
+  await db.updateDocument(DB_ID, 'shift_expenses', 'sp1', { approval_status: 'approved' });
+  await closeYear('main', { date: last, userId: 'owner' }, closing);
+  const lock = (__all('accounting_locks') as any[])[0];
+  results.push(['YE settled and decided: the year closes and the books lock through its last day', ok('closed', [
+    (__all('journal_entries') as any[]).map((e) => e.source_id), String(lock?.locked_through).slice(0, 10),
+  ], [[`year_end:${last}`], last])]);
+}
+
+/* ------------------------------- a restart cannot hand out a number twice */
+
+console.log('\n=== ON — restarting the order numbers for a new year ===');
+{
+  __reset();
+  // Last year's orders, whenever this runs, and a restart on the first morning after.
+  const year = new Date().getFullYear() - 1;
+  const restarted = `${year + 1}-01-01T06:00:00.000Z`;
+  // More than one read's worth, so the highest is not simply among the newest.
+  __seed('orders', Array.from({ length: 450 }, (_, i) => ({
+    $id: `old${i + 1}`, venue_id: 'main', order_no: `ORD${String(i + 1).padStart(4, '0')}`,
+    $createdAt: new Date(Date.UTC(year, 0, 1, 12) + i * 3_600_000 * 19).toISOString(),
+  })));
+  const was = { order_number_prefix: 'ORD', order_number_mode: 'continuous', order_number_next: 1 };
+
+  const same = await orderNumberProblem(was, { ...was, order_number_reset_on: restarted });
+  results.push(['ON a restart at 1 under the same prefix is refused, naming the highest number used', ok('refused', [
+    /ORD0450 are already on orders/.test(same ?? ''), /Start from 451 or higher, or change the prefix/.test(same ?? ''),
+  ], [true, true])]);
+
+  results.push(['ON above the highest used, or under a new prefix, it is allowed', ok('allowed', [
+    await orderNumberProblem(was, { ...was, order_number_next: 451, order_number_reset_on: restarted }),
+    await orderNumberProblem(was, { ...was, order_number_prefix: 'B', order_number_reset_on: restarted }),
+  ], [null, null])]);
+
+  const daily = await orderNumberProblem(was, { ...was, order_number_mode: 'daily' });
+  results.push(['ON starting again each morning is refused', ok('daily', /each morning cannot be used/.test(daily ?? ''), true)]);
+
+  results.push(['ON settings saved with the numbering untouched are not held up', ok('untouched', await orderNumberProblem(was, { ...was }), null)]);
 }
 
 console.log('\n=== summary ===');

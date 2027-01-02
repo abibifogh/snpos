@@ -199,3 +199,20 @@ export function lockOverWarningsWords(warnings: CloseItem[], through: string): s
     + warnings.map((w) => w.title.toLowerCase()).join('; ')
     + '. None of these change what the month earned; each will land in the month it happens.';
 }
+
+/**
+ * Why a year cannot be closed yet, in plain words, or nothing.
+ *
+ * Closing a year locks the books through its last day, so it answers to the
+ * same list a month does: anything that would still change the figures
+ * refuses it, and says which. Money in transit does not; it lands in the
+ * year it arrives. See closeYear, where this is checked before anything is
+ * written.
+ */
+export function yearEndProblem(items: CloseItem[], through: string): string | null {
+  const { blocking } = mayLock(items);
+  if (blocking.length === 0) return null;
+  return `The year cannot be closed to ${through} yet. Still to do: `
+    + blocking.map((b) => b.title.toLowerCase()).join('; ')
+    + '. Each of these can still change the year\'s figures. Finish them, then close the year.';
+}

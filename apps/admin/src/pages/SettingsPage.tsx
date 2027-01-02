@@ -5,7 +5,8 @@ import { db, DB_ID, ID, listAll, humanError } from '../lib';
 import {
   bpToPercent, percentToBp,
   ADMIN_SECTIONS, NAV_MERGES, GRANTABLE_ROLES, DEFAULT_ACCESS, parseAccess, asksForTip, modulesOf, saveDropping,
-  parseLevies, serialiseLevies, GHANA_LEVIES, dateTimeWords, FULL_COUNT_DAYS, DEFAULT_COUNT_OVER, brandColour, secondColour } from '@snpos/core';
+  parseLevies, serialiseLevies, GHANA_LEVIES, dateTimeWords, FULL_COUNT_DAYS, DEFAULT_COUNT_OVER, brandColour, secondColour,
+  orderNumberProblem } from '@snpos/core';
 import type { Levy } from '@snpos/core';
 import type { Settings, Doc } from '@snpos/core';
 
@@ -256,6 +257,22 @@ export function SettingsPage({ section = 'business' }: { section?: SettingsSecti
     setBusy(true);
     setError(null);
     try {
+      // Before anything is written: a restart that would hand out a number
+      // already on an order stops the tills, and is refused here in words.
+      const numbering = await orderNumberProblem(settings, {
+        order_number_prefix: form.order_number_prefix ?? '',
+        craft_order_prefix: form.craft_order_prefix ?? 'S',
+        bar_order_prefix: form.bar_order_prefix ?? '',
+        order_number_mode: form.order_number_mode ?? 'continuous',
+        order_number_next: Number(form.order_number_next ?? 1),
+        order_number_reset_on: form.order_number_reset_on || undefined,
+        order_number_padding: Number(form.order_number_padding ?? 4),
+      });
+      if (numbering) {
+        setError(numbering);
+        toast('Not saved: the order numbers would repeat', 'err');
+        return;
+      }
       const dropped = await saveSettings({
         restaurant_name: form.restaurant_name,
         timezone: form.timezone,
@@ -966,7 +983,7 @@ export function SettingsPage({ section = 'business' }: { section?: SettingsSecti
 
         <Field
           label="Start counting again from"
-          hint="Changing this does not touch any order already placed; it only decides what the next one is called."
+          hint="Changing this does not touch any order already placed; it only decides what the next one is called. A number can only be used once: to restart low, change the prefix first, or start above the highest number already used."
         >
           <div className="row">
             <Input
@@ -1067,7 +1084,7 @@ export function SettingsPage({ section = 'business' }: { section?: SettingsSecti
           {
             key: 'daily_digest',
             label: 'Daily summary',
-            hint: 'Once a day after close. A day with two shifts produces two shift reports and no figure for the day; this is that figure.',
+            hint: 'Once a day after close. A day with two shifts produces two shift reports and no figure for the day; this is that figure. Each one covers everything since the one before it, so no sale is left out or counted twice.',
           },
           {
             key: 'backup',
@@ -1111,7 +1128,7 @@ export function SettingsPage({ section = 'business' }: { section?: SettingsSecti
 
         <Field
           label="When the daily ones go out"
-          hint="In your own timezone, after service. Midnight would catch a kitchen still serving."
+          hint="In your own timezone, after service. Midnight would catch a kitchen still serving. The daily summary covers the 24 hours up to this hour."
         >
           <Select
             value={form.daily_report_hour ?? 23}

@@ -76,6 +76,6 @@ Any count that finds more than expected (the bar's or the kitchen's shift count,
   - More traced than found can be sent back.
 - **Never** sold from, delivered into, counted in or offered as a place: `openIn` leaves it out, and so does the server's pour.
 - **No netting.** A surplus is no longer set against a shortage on the same count. The shortage is charged in full (`nettedCount`, on both sides, and the deductions report).
-- **After the fact.** "Park an earlier month's surpluses" (bar only) lists every unparked surplus on the bar's shift counts that month (November 2026 by default). It leaves out, unless ticked, any item the store room was counted for afterwards, since that count already corrected the store room. It is safe to run twice. Charges already raised do not change.
+- **After the fact.** "Park an earlier month's surpluses" (bar only) lists every unparked surplus on the bar's shift counts that month (last month by default). It leaves out, unless ticked, any item the store room was counted for afterwards, since that count already corrected the store room. It is safe to run twice. Charges already raised do not change.
 
 Also fixed in `adjustLevel` and the server's pour: the first stock at a new place was counted twice in the business total.

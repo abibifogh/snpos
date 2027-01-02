@@ -149,3 +149,10 @@ your accountant isn't retyping anything.
 
 Scheduled email of the daily summary to the owner via an Appwrite Function on a
 cron (requires Messaging, doc 09).
+
+The daily summary goes out at the hour set under Settings, and covers the 24
+hours up to that hour: from where the summary before it ended to the top of
+the hour it is sent in. The money is counted from the payments taken in that
+time, so a sale is in one summary and only one, whichever side of midnight it
+was rung up. The email says the period it covers. If one could not be sent,
+the next covers its period as well, up to a week back.

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inRun, numberIn, nextInRun, formatOrderNo, prefixFor } from '../order-numbers.ts';
+import {
+  inRun, numberIn, nextInRun, formatOrderNo, prefixFor, prefixesIn, numberingChanged, restartProblem,
+} from '../order-numbers.ts';
 
 test('two sides sharing a prefix share the run', () => {
   /*
@@ -129,3 +131,70 @@ test('a prefix cleared back to blank falls to the house one', () => {
   assert.equal(prefixFor({ order_number_prefix: 'ORD', bar_order_prefix: '' }, 'bar'), 'ORD');
   assert.equal(prefixFor({ order_number_prefix: 'ORD', craft_order_prefix: '' }, 'craft'), 'ORD');
 });
+
+/* ------------------------------------------------ restarting the numbering */
+
+// Whenever this runs: the year that has just ended, and the morning after it.
+const lastYear = new Date().getFullYear() - 1;
+const newYear = `${lastYear + 1}-01-01T06:00:00.000Z`;
+const lastYearsOrders = [
+  { order_no: 'ORD0449', $createdAt: `${lastYear}-12-31T21:00:00.000Z` },
+  { order_no: 'ORD0450', $createdAt: `${lastYear}-12-31T23:40:00.000Z` },
+  { order_no: 'S0012', $createdAt: `${lastYear}-12-30T12:00:00.000Z` },
+];
+
+test('a restart that would hand out last year\'s numbers is refused, in words', () => {
+  /*
+    THE NEW YEAR CASE. "Restart from here" at 1 on the first morning, under
+    the same prefix: the next order asks for ORD0001, which is on an order
+    from last January. The database refuses a number twice, the till tries
+    the next few, and then cannot take money.
+  */
+  const said = restartProblem({ prefix: 'ORD', startAt: 1, resetOn: newYear, used: lastYearsOrders });
+  assert.match(said ?? '', /Restarting from ORD0001 would use order numbers again/);
+  assert.match(said ?? '', /numbers up to ORD0450 are already on orders/);
+  assert.match(said ?? '', /Start from 451 or higher, or change the prefix\./);
+  // Anywhere at or below the highest used is the same mistake.
+  assert.ok(restartProblem({ prefix: 'ORD', startAt: 450, resetOn: newYear, used: lastYearsOrders }));
+});
+
+test('a restart above the highest number used, or under a new prefix, is allowed', () => {
+  assert.equal(restartProblem({ prefix: 'ORD', startAt: 451, resetOn: newYear, used: lastYearsOrders }), null);
+  assert.equal(restartProblem({ prefix: 'ORD', startAt: 1000, resetOn: newYear, used: lastYearsOrders }), null);
+  // A prefix nothing has been sold under starts wherever it likes.
+  assert.equal(restartProblem({ prefix: 'B', startAt: 1, resetOn: newYear, used: lastYearsOrders }), null);
+  // And the shop's run is judged on the shop's numbers, not the kitchen's.
+  assert.equal(restartProblem({ prefix: 'S', startAt: 13, resetOn: newYear, used: lastYearsOrders }), null);
+  assert.ok(restartProblem({ prefix: 'S', startAt: 12, resetOn: newYear, used: lastYearsOrders }));
+  // Never restarted: the count only goes up, so there is nothing to refuse.
+  assert.equal(restartProblem({ prefix: 'ORD', startAt: 1, used: lastYearsOrders }), null);
+});
+
+test('a restart already under way is judged by where it has got to', () => {
+  // Restarted above the old numbers and sold since: fine, whatever the box says now.
+  const since = [...lastYearsOrders, { order_no: 'ORD0501', $createdAt: `${lastYear + 1}-01-01T09:00:00.000Z` }];
+  assert.equal(restartProblem({ prefix: 'ORD', startAt: 1, resetOn: newYear, used: since }), null);
+  // Restarted below them and sold since: the next number is still one of last year's.
+  const low = [...lastYearsOrders, { order_no: 'ORD0003', $createdAt: `${lastYear + 1}-01-01T09:00:00.000Z` }];
+  assert.match(restartProblem({ prefix: 'ORD', startAt: 1, resetOn: newYear, used: low }) ?? '', /Restarting from ORD0004/);
+});
+
+test('starting again each morning is refused: tomorrow repeats today', () => {
+  const said = restartProblem({ mode: 'daily', prefix: 'ORD', used: [] });
+  assert.match(said ?? '', /Starting again each morning cannot be used/);
+  assert.match(said ?? '', /change the prefix/);
+});
+
+test('only a change to the numbering is checked, and every run is', () => {
+  const was = { order_number_prefix: 'ORD', order_number_mode: 'continuous', order_number_next: 1 };
+  assert.equal(numberingChanged(was, { ...was }), false);
+  assert.equal(numberingChanged(null, {}), false);
+  assert.equal(numberingChanged(was, { ...was, order_number_reset_on: newYear }), true);
+  assert.equal(numberingChanged(was, { ...was, order_number_mode: 'daily' }), true);
+  assert.equal(numberingChanged(was, { ...was, bar_order_prefix: 'B' }), true);
+  assert.equal(numberingChanged(was, { ...was, order_number_next: 500 }), true);
+  // The bar shares the house run until it has a prefix of its own; the shop has S.
+  assert.deepEqual(prefixesIn(was), ['ORD', 'S']);
+  assert.deepEqual(prefixesIn({ ...was, bar_order_prefix: 'B', craft_order_prefix: '' }), ['ORD', 'B']);
+});
+

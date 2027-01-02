@@ -39,22 +39,22 @@ export function deliveryFrom(info, asked) {
  */
 
 /** The hour right now where the restaurant actually is. */
-export function localHour(timezone) {
+export function localHour(timezone, at = new Date()) {
   try {
     return Number(
-      new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: 'numeric', hour12: false }).format(new Date()),
+      new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: 'numeric', hour12: false }).format(at),
     );
   } catch {
-    return new Date().getUTCHours();
+    return at.getUTCHours();
   }
 }
 
 /** The day that is ending, as a local calendar date. */
-export function localDay(timezone) {
+export function localDay(timezone, at = new Date()) {
   try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(new Date());
+    return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(at);
   } catch {
-    return new Date().toISOString().slice(0, 10);
+    return at.toISOString().slice(0, 10);
   }
 }
 
@@ -120,18 +120,114 @@ async function recordNotSent({ db, DB_ID, kind, day, venueId, reason, log }) {
   log(`${kind} not sent: ${reason}`);
 }
 
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** How far back one summary will reach for what an earlier one did not send. */
+export const DIGEST_CATCH_UP_DAYS = 7;
+
+/**
+ * The stretch of time one daily summary covers.
+ *
+ * It used to be "today, midnight to midnight", worked out at the report hour.
+ * Sent at 23:00, that is a day that stops at 23:00: the last hour of every
+ * night was in no summary at all, and on the busiest night of the year that
+ * hour is most of the takings. Set to go out at 03:00, after a bar closes, it
+ * reported three hours and called them the day.
+ *
+ * So each summary starts where the one before it ended, and ends at the top
+ * of the hour it is sent in. The start is left out and the end is counted, so
+ * a sale on the boundary is in exactly one of them. The end is the top of the
+ * hour rather than this instant: every row written before it is already
+ * there to be read, and the next summary can begin from a round figure.
+ *
+ * `since` is where the last summary that reached somebody ended; see
+ * coveredUntil. With nothing to go on, or nothing in the last week, the
+ * summary covers the 24 hours to now: somebody who has just asked for these
+ * wants yesterday, not the year.
+ */
+export function digestWindow(since, now = new Date()) {
+  const end = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS);
+  const ended = Date.parse(since || '');
+  const known = Number.isFinite(ended) && ended < end.getTime() && end.getTime() - ended <= DIGEST_CATCH_UP_DAYS * DAY_MS;
+  return { from: new Date(known ? ended : end.getTime() - DAY_MS).toISOString(), to: end.toISOString() };
+}
+
+/**
+ * Where the summaries somebody was actually sent stop, from the rows newest
+ * first.
+ *
+ * A note that nothing went (nobody subscribed, no mail server) covers
+ * nothing and is passed over. A summary that was worked out and then refused
+ * by the mail server reached nobody, so its period is still owed and the
+ * next one starts where IT started. One written before summaries kept their
+ * own end is taken to have ended when it was made, which is as far as it
+ * could see.
+ */
+export function coveredUntil(rows) {
+  let owed = null;
+  for (const r of rows || []) {
+    let stored = {};
+    try { stored = JSON.parse(r.payload || '{}'); } catch { /* read as a row with nothing in it */ }
+    if (stored.not_sent) continue;
+    if (r.delivery_status === 'failed') { owed = stored.from || owed; continue; }
+    return owed || stored.to || r.$createdAt || null;
+  }
+  return owed;
+}
+
+const PAGE = 500;
+
+/**
+ * Every row that matches, a page at a time.
+ *
+ * One call returns 500 at most and says nothing about the rest. A busy night
+ * is more payments than that, and a summary that quietly stops at the 500th
+ * reads exactly like a quiet night.
+ */
+async function listEvery(db, DB_ID, collection, queries) {
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < 200; page += 1) {
+    const { documents } = await db.listDocuments(DB_ID, collection, [
+      ...queries, Query.limit(PAGE), ...(cursor ? [Query.cursorAfter(cursor)] : []),
+    ]);
+    out.push(...documents);
+    if (documents.length < PAGE) break;
+    cursor = documents[documents.length - 1].$id;
+  }
+  return out;
+}
+
+/** "31 Dec, 23:00", on the restaurant's own clock. */
+function momentWords(iso, timezone) {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
 /**
  * The day's trading, in one email.
  *
  * Separate from the shift summary on purpose. A day with two shifts produces
  * two shift emails and no figure for the day, which is the number an owner
  * actually asks for.
+ *
+ * The money is counted from the payments taken in the period, not from the
+ * orders opened in it. A bill opened before one summary and paid after it
+ * belonged to neither when orders were counted; a payment is taken at one
+ * moment and so falls in exactly one summary. See digestWindow.
  */
-export async function dailyDigest({ db, DB_ID, settings, transport, from, shell, row, money, log, error }) {
+export async function dailyDigest({ db, DB_ID, settings, transport, from, shell, row, money, log, error, now = new Date() }) {
   const tz = settings.timezone || 'UTC';
-  if (localHour(tz) !== Number(settings.daily_report_hour ?? 23)) return { skipped: 'not the hour' };
+  if (localHour(tz, now) !== Number(settings.daily_report_hour ?? 23)) return { skipped: 'not the hour' };
 
-  const day = localDay(tz);
+  // The calendar day this is sent on: what "once a day" is counted by.
+  const today = localDay(tz, now);
   const venues = await db.listDocuments(DB_ID, 'venues', [Query.limit(25)]);
   const venue = venues.documents[0];
   if (!venue) return { skipped: 'no venue' };
@@ -139,14 +235,14 @@ export async function dailyDigest({ db, DB_ID, settings, transport, from, shell,
   const to = await recipientsFor(db, DB_ID, 'daily_digest');
   if (to.length === 0) {
     await recordNotSent({
-      db, DB_ID, kind: 'daily_digest', day, venueId: venue.$id, log,
+      db, DB_ID, kind: 'daily_digest', day: today, venueId: venue.$id, log,
       reason: 'Nobody is subscribed to the daily summary. Admin → Settings → Reports and backups by email: add an address and tick "Daily summary".',
     });
     return { skipped: 'nobody subscribed to the daily summary' };
   }
   if (!transport) {
     await recordNotSent({
-      db, DB_ID, kind: 'daily_digest', day, venueId: venue.$id, log,
+      db, DB_ID, kind: 'daily_digest', day: today, venueId: venue.$id, log,
       reason: 'No email provider is configured on the server. The SMTP secrets are missing, re-run Deploy functions with them set.',
     });
     return { skipped: 'no smtp' };
@@ -154,47 +250,75 @@ export async function dailyDigest({ db, DB_ID, settings, transport, from, shell,
 
   // Sent once per day. The timer fires hourly and a clock change or a retry
   // must not produce two.
-  const already = await db
+  const earlier = await db
     .listDocuments(DB_ID, 'summary_reports', [
       Query.equal('kind', 'daily_digest'),
       Query.equal('venue_id', venue.$id),
       Query.orderDesc('$createdAt'),
-      Query.limit(1),
+      Query.limit(25),
     ])
     .catch(() => ({ documents: [] }));
-  if (already.documents[0] && JSON.parse(already.documents[0].payload || '{}').day === day) {
-    return { skipped: 'already sent today' };
+  const latest = earlier.documents[0];
+  if (latest) {
+    const stored = JSON.parse(latest.payload || '{}');
+    if ((stored.sent_on ?? stored.day) === today) return { skipped: 'already sent today' };
   }
 
-  // The local day, converted once. Everything below is filtered on it.
-  const start = new Date(`${day}T00:00:00`).toISOString();
-  const end = new Date(`${day}T23:59:59.999`).toISOString();
-  const between = [Query.greaterThanEqual('$createdAt', start), Query.lessThanEqual('$createdAt', end)];
+  // From where the last one that went out ended, to the top of this hour.
+  const period = digestWindow(coveredUntil(earlier.documents), now);
+  const start = period.from;
+  const end = period.to;
+  // The day the figures belong to: the one most of the period fell on. Sent
+  // at 23:00 that is today; sent at 03:00, after a late close, it is yesterday.
+  const day = localDay(tz, new Date(Date.parse(end) - DAY_MS / 2));
+  const between = (field) => [Query.greaterThan(field, start), Query.lessThanEqual(field, end)];
 
-  const [orders, payments, expenses, shifts, methods] = await Promise.all([
-    db.listDocuments(DB_ID, 'orders', [Query.equal('venue_id', venue.$id), ...between, Query.limit(500)]),
-    db.listDocuments(DB_ID, 'payments', [...between, Query.limit(500)]),
-    db.listDocuments(DB_ID, 'shift_expenses', [...between, Query.limit(200)]),
-    db.listDocuments(DB_ID, 'shifts', [Query.equal('venue_id', venue.$id), ...between, Query.limit(20)]),
+  const [orders, paymentsAll, expenses, shifts, methods] = await Promise.all([
+    listEvery(db, DB_ID, 'orders', [Query.equal('venue_id', venue.$id), ...between('$createdAt')]),
+    listEvery(db, DB_ID, 'payments', between('$createdAt')),
+    listEvery(db, DB_ID, 'shift_expenses', between('$createdAt')),
+    // The shifts that CLOSED in the period, so a shift that ran past midnight
+    // is in the summary for the night it ended, with its cash difference.
+    // A database that will not be asked by closing time is asked the way it
+    // always was, by when the shift was opened, rather than failing the email.
+    listEvery(db, DB_ID, 'shifts', [
+      Query.equal('venue_id', venue.$id), Query.equal('status', 'closed'), ...between('closed_at'),
+    ]).catch(() => listEvery(db, DB_ID, 'shifts', [Query.equal('venue_id', venue.$id), ...between('$createdAt')])
+      .then((rows) => rows.filter((s) => s.status === 'closed'))),
     db.listDocuments(DB_ID, 'payment_methods', [Query.limit(50)]),
   ]);
 
-  const paidOrders = orders.documents.filter((o) => o.payment_status === 'paid');
-  const sales = paidOrders.reduce((s, o) => s + (o.total || 0), 0);
-  const covers = paidOrders.reduce((s, o) => s + (o.guest_count || 1), 0);
-  const tips = payments.documents.reduce((s, p) => s + (p.tip || 0), 0);
-  const spend = expenses.documents.reduce((s, e) => s + (e.amount || 0), 0);
-  const unpaid = orders.documents.filter(
+  // Money that was taken and stayed taken, at this venue.
+  const payments = paymentsAll.filter(
+    (p) => p.status !== 'voided' && p.status !== 'refunded' && (!p.venue_id || p.venue_id === venue.$id),
+  );
+  const sales = payments.reduce((s, p) => s + (p.amount || 0), 0);
+  const tips = payments.reduce((s, p) => s + (p.tip || 0), 0);
+
+  // The bills that money was for. One opened before the period is read by its
+  // id, for its guests; a bill paid in two halves either side of a summary is
+  // a bill in each, and its money is still counted once.
+  const billIds = [...new Set(payments.map((p) => p.order_id).filter(Boolean))];
+  const bills = new Map(orders.map((o) => [o.$id, o]));
+  const elsewhere = billIds.filter((id) => !bills.has(id));
+  for (let i = 0; i < elsewhere.length; i += 100) {
+    const found = await db
+      .listDocuments(DB_ID, 'orders', [Query.equal('$id', elsewhere.slice(i, i + 100)), Query.limit(100)])
+      .catch(() => ({ documents: [] }));
+    for (const o of found.documents) bills.set(o.$id, o);
+  }
+  const covers = billIds.reduce((s, id) => s + (bills.get(id)?.guest_count || 1), 0);
+  const spend = expenses.reduce((s, e) => s + (e.amount || 0), 0);
+  const unpaid = orders.filter(
     (o) => o.payment_status !== 'paid' && !['CANCELLED', 'REJECTED', 'SCHEDULED'].includes(o.status),
   );
 
   const byMethod = new Map();
-  for (const p of payments.documents) {
+  for (const p of payments) {
     byMethod.set(p.method_id, (byMethod.get(p.method_id) || 0) + (p.amount || 0));
   }
 
-  const variance = shifts.documents
-    .filter((s) => s.status === 'closed')
+  const variance = shifts
     .reduce((sum, s) => {
       try {
         return sum + Object.values(JSON.parse(s.variance || '{}')).reduce((a, b) => a + b, 0);
@@ -202,6 +326,8 @@ export async function dailyDigest({ db, DB_ID, settings, transport, from, shell,
         return sum;
       }
     }, 0);
+
+  const caughtUp = Date.parse(end) - Date.parse(start) > DAY_MS + HOUR_MS;
 
   const section = (title, rows) =>
     rows.length
@@ -211,14 +337,17 @@ export async function dailyDigest({ db, DB_ID, settings, transport, from, shell,
 
   const html = shell(
     `${day} · takings`,
-    `<table style="width:100%;border-collapse:collapse;font-size:15px">
+    `<p style="margin:0 0 12px;font-size:13px;color:#5d6b7a">From ${esc(momentWords(start, tz))} to ${esc(momentWords(end, tz))}.${
+       caughtUp ? ' Longer than a day, because the summary before this one did not go out.' : ''
+     } Anything after that is in the next summary.</p>
+     <table style="width:100%;border-collapse:collapse;font-size:15px">
        ${row('Sales', money(sales, settings))}
-       ${row('Orders', String(paidOrders.length))}
+       ${row('Orders', String(billIds.length))}
        ${row('Covers', String(covers))}
-       ${row('Average bill', money(paidOrders.length ? Math.round(sales / paidOrders.length) : 0, settings))}
+       ${row('Average bill', money(billIds.length ? Math.round(sales / billIds.length) : 0, settings))}
        ${row('Tips', money(tips, settings))}
        ${row('Money paid out', money(spend, settings))}
-       ${row('Shifts closed', String(shifts.documents.filter((s) => s.status === 'closed').length))}
+       ${row('Shifts closed', String(shifts.length))}
        ${row(
          'Cash difference',
          variance === 0 ? 'Balanced' : `${variance > 0 ? '+' : ''}${money(variance, settings)}`,
@@ -233,7 +362,7 @@ export async function dailyDigest({ db, DB_ID, settings, transport, from, shell,
        ),
      )}
      ${section(
-       'Still unpaid at the end of the day',
+       'Opened in this period and still unpaid',
        unpaid.map((o) => `<li>${esc(o.order_no)}, ${money(o.total, settings)}</li>`),
      )}
      ${
@@ -249,7 +378,9 @@ export async function dailyDigest({ db, DB_ID, settings, transport, from, shell,
     kind: 'daily_digest',
     period_start: start,
     period_end: end,
-    payload: JSON.stringify({ day, sales, covers, tips, spend, variance, orders: paidOrders.length }),
+    // `from` and `to` are the period really covered, and where the next one
+    // starts. `sent_on` is the calendar day it went out, for once-a-day.
+    payload: JSON.stringify({ day, sent_on: today, from: start, to: end, sales, covers, tips, spend, variance, orders: billIds.length }),
     delivery_status: 'queued',
     delivered_to: to.join(', '),
   });

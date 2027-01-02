@@ -1,6 +1,8 @@
 import { db, DB_ID, ID, Query, listAll } from './client';
 import { postEntry, lockPeriod } from './ledger';
 import type { PostingLine } from './ledger';
+import { closeFacts } from './close-facts';
+import { closeChecklist, yearEndProblem } from './period-close';
 
 /**
  * Opening balances, the year end and recurring entries: writing them.
@@ -18,8 +20,19 @@ export async function postOpeningBalances(venueId: string, opts: { date: string;
   }, lines);
 }
 
-/** Close a year into retained earnings, then close the books through that day. */
+/**
+ * Close a year into retained earnings, then close the books through that day.
+ *
+ * Refused while the month-close list for the last month still has something
+ * that blocks: an unsettled shift, a count or a spend waiting for a decision,
+ * a trial balance that does not add up. Checked here, before the closing
+ * entry is written, and not only on the screen: this is where the lock is
+ * made, and a year locked over figures that are about to change leaves the
+ * change nowhere to land. See period-close.
+ */
 export async function closeYear(venueId: string, opts: { date: string; userId: string }, lines: PostingLine[]) {
+  const problem = yearEndProblem(closeChecklist(await closeFacts(venueId, opts.date)), opts.date);
+  if (problem) throw new Error(problem);
   const entry = await postEntry(venueId, {
     date: new Date(`${opts.date}T23:59:00`),
     source: 'adjustment',
